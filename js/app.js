@@ -1,0 +1,1762 @@
+/* ===== 岩土设计可视化平台 · 主逻辑 =====
+ * v5：地区搜索范围、支护分类多选、止水选项更新、本地服务器归档。
+ */
+
+// 多选值解析：兼容字符串(空格/顿号/逗号/竖线/分号分隔)与数组
+function splitMulti(v) {
+  if (Array.isArray(v)) return v.map(x => String(x).trim()).filter(Boolean);
+  if (v == null || v === '') return [];
+  return String(v).split(/[|、，,;\s]+/).map(s => s.trim()).filter(Boolean);
+}
+function joinMulti(arr) { return (arr || []).join('、'); }
+
+// 后端 API 基址：通过本地服务器打开时同源可用，双击 file:// 时不可用（回退 localStorage）
+const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:') ? '' : null;
+window.__SERVER_MODE = false; // 由 store.js 探测后置位
+
+(function () {
+  'use strict';
+
+  Store.init();
+
+  /* ---------- 全局状态 ---------- */
+  const state = {
+    filtered: [],
+    current: null,
+    base: localStorage.getItem('geotech_base') || 'tdt_img',
+    formPhotos: []
+  };
+
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, m =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+
+  function toast(msg) {
+    const t = $('toast'); t.textContent = msg; t.classList.add('show');
+    clearTimeout(t._timer); t._timer = setTimeout(() => t.classList.remove('show'), 2600);
+  }
+
+  /* ---------- 筛选选项定义（v5） ---------- */
+  // 支护形式按基坑/边坡两类，均支持多选
+  const SUPPORT_GROUPS = {
+    '基坑': ['坡率法','土钉墙','复合土钉墙','桩锚','灌注桩+锚杆','预制桩+锚杆','吊脚桩','双排桩','三轴搅拌桩+管桩','SMW工法桩','PC工法桩','PLC工法桩','拉森钢板桩','灌注桩+内支撑','钢板桩+内支撑','悬臂灌注桩','三轴搅拌桩+微型桩','地下连续墙','其他'],
+    '边坡': ['格构式锚杆挡墙','坡面绿化','主动防护网','被动防护网','排桩式锚杆挡墙','重力式挡墙','衡重式挡墙','悬臂式挡墙','扶壁式挡墙','板肋式锚杆挡墙','加筋土挡墙','锚定板挡墙','格构梁加固挡墙','其他']
+  };
+  const SUPPORT_OPTS = [...SUPPORT_GROUPS['基坑'], ...SUPPORT_GROUPS['边坡']].filter((v, i, a) => a.indexOf(v) === i);
+  const WATERSTOP_OPTS = ['明排','降水井+疏干井（回灌井）','高压旋喷桩','水泥土搅拌桩','三轴搅拌桩','地下连续墙','注浆','其他'];
+  const LEVEL_OPTS = ['一级','二级','三级','其它'];
+  const PROJTYPE_OPTS = ['基坑','边坡','挡墙','其它'];
+  const PROJSTATUS_OPTS = ['在建','已完成','投标','投标未中','挂靠','未实施','取消'];
+  const YESNO_OPTS = ['是','否','待定'];
+
+  const filters = {
+    support: new Set(), waterstop: new Set(), level: new Set(),
+    projType: new Set(), projStatus: new Set(),
+    accepted: new Set(), backfilled: new Set(), nameYear: new Set(),
+    keyword: '', designer: '', owner: '', contractor: '',
+    yearFrom: null, yearTo: null
+  };
+
+  function buildChips(containerId, opts, key) {
+    const box = $(containerId);
+    opts.forEach(o => {
+      const obj = (o && typeof o === 'object') ? o : { label: o, value: o };
+      const el = document.createElement('span');
+      el.className = 'chip'; el.textContent = obj.label; el.dataset.val = obj.value;
+      el.onclick = () => {
+        if (filters[key].has(obj.value)) filters[key].delete(obj.value); else filters[key].add(obj.value);
+        el.classList.toggle('on'); applyFilters();
+      };
+      box.appendChild(el);
+    });
+  }
+
+  function initFilters() {
+    // 支护形式：带类别前缀，可区分基坑/边坡同名的“其他”
+    const supportChips = [];
+    Object.keys(SUPPORT_GROUPS).forEach(cat => {
+      SUPPORT_GROUPS[cat].forEach(name => supportChips.push({ label: cat + '·' + name, value: cat + ':' + name }));
+    });
+    buildChips('fSupport', supportChips, 'support');
+    buildChips('fWaterstop', WATERSTOP_OPTS, 'waterstop');
+    buildChips('fLevel', LEVEL_OPTS, 'level');
+    buildChips('fProjType', PROJTYPE_OPTS, 'projType');
+    buildChips('fProjStatus', PROJSTATUS_OPTS, 'projStatus');
+    buildChips('fAccepted', YESNO_OPTS, 'accepted');
+    buildChips('fBackfilled', YESNO_OPTS, 'backfilled');
+
+    $('fKeyword').oninput = e => { filters.keyword = e.target.value.trim().toLowerCase(); applyFilters(); };
+    $('fDesigner').oninput = e => { filters.designer = e.target.value.trim().toLowerCase(); applyFilters(); };
+    $('fOwner').oninput = e => { filters.owner = e.target.value.trim().toLowerCase(); applyFilters(); };
+    $('fContractor').oninput = e => { filters.contractor = e.target.value.trim().toLowerCase(); applyFilters(); };
+    $('fYearFrom').oninput = e => { filters.yearFrom = e.target.value ? +e.target.value : null; applyFilters(); };
+    $('fYearTo').oninput = e => { filters.yearTo = e.target.value ? +e.target.value : null; applyFilters(); };
+    $('btnReset').onclick = resetFilters;
+    rebuildNameYearChips();
+  }
+
+  // 从项目名称中提取年份（2023/2024/2025 等），优先名称，其次编号、设计日期
+  function nameYearOf(p) {
+    const sources = [p.name, p.code, p.designDate];
+    for (const s of sources) {
+      const m = String(s || '').match(/((?:19|20)\d{2})/);
+      if (m) return m[1];
+    }
+    return null;
+  }
+
+  // 动态从全部数据聚合名称年份，重建筛选 chips（保留已选中状态）
+  function rebuildNameYearChips() {
+    const years = new Set();
+    Store.all().forEach(p => { const y = nameYearOf(p); if (y) years.add(y); });
+    const sorted = [...years].sort((a, b) => b.localeCompare(a));
+    const box = $('fNameYear');
+    box.innerHTML = sorted.length
+      ? sorted.map(y => `<span class="chip${filters.nameYear.has(y) ? ' on' : ''}" data-val="${y}">${y}</span>`).join('')
+      : '<span style="font-size:11px;color:var(--muted)">项目名称中暂无年份</span>';
+    box.querySelectorAll('.chip').forEach(el => {
+      el.onclick = () => {
+        const y = el.dataset.val;
+        if (filters.nameYear.has(y)) filters.nameYear.delete(y); else filters.nameYear.add(y);
+        el.classList.toggle('on'); applyFilters();
+      };
+    });
+  }
+
+  function resetFilters() {
+    Object.keys(filters).forEach(k => {
+      if (filters[k] instanceof Set) filters[k].clear();
+      else if (k === 'keyword' || k === 'designer' || k === 'owner' || k === 'contractor') filters[k] = '';
+      else filters[k] = null;
+    });
+    document.querySelectorAll('.chip.on').forEach(c => c.classList.remove('on'));
+    ['fKeyword','fDesigner','fOwner','fContractor','fYearFrom','fYearTo'].forEach(id => $(id).value = '');
+    applyFilters();
+  }
+
+  function yearOf(p) {
+    const m = String(p.designDate || '').match(/(\d{4})/);
+    return m ? +m[1] : null;
+  }
+
+  function matchSet(val, set) {
+    if (set.size === 0) return true;
+    if (!val) return false;
+    for (const s of set) { if (String(val).indexOf(s) >= 0) return true; }
+    return false;
+  }
+
+  // 支护形式多选匹配：项目可有多个值(数组或分隔串)，筛选集合为 类别:形式名
+  function matchSupport(val, set) {
+    if (!set.size) return true;
+    const vals = splitMulti(val).map(x => x.indexOf(':') >= 0 ? x.slice(x.indexOf(':') + 1) : x);
+    for (const s of set) {
+      const name = s.indexOf(':') >= 0 ? s.slice(s.indexOf(':') + 1) : s;
+      if (vals.indexOf(name) >= 0) return true;
+    }
+    return false;
+  }
+
+  function applyFilters() {
+    const all = Store.all();
+    state.filtered = all.filter(p => {
+      if (!matchSupport(p.support, filters.support)) return false;
+      if (!matchSet(p.waterstop, filters.waterstop)) return false;
+      if (!matchSet(p.level, filters.level)) return false;
+      if (!matchSet(p.projType, filters.projType)) return false;
+      if (!matchSet(p.projStatus, filters.projStatus)) return false;
+      if (!matchSet(p.accepted, filters.accepted)) return false;
+      if (!matchSet(p.backfilled, filters.backfilled)) return false;
+      if (filters.keyword) {
+        const hay = [p.name,p.code,p.locationDesc,p.owner,p.designer,p.contractor,p.review,p.remark]
+          .join(' ').toLowerCase();
+        if (hay.indexOf(filters.keyword) < 0) return false;
+      }
+      if (filters.designer && String(p.designer || '').toLowerCase().indexOf(filters.designer) < 0) return false;
+      if (filters.owner && String(p.owner || '').toLowerCase().indexOf(filters.owner) < 0) return false;
+      if (filters.contractor && String(p.contractor || '').toLowerCase().indexOf(filters.contractor) < 0) return false;
+      const y = yearOf(p);
+      if (filters.yearFrom && (y == null || y < filters.yearFrom)) return false;
+      if (filters.yearTo && (y == null || y > filters.yearTo)) return false;
+      if (filters.nameYear.size) {
+        const ny = nameYearOf(p);
+        if (!ny || !filters.nameYear.has(ny)) return false;
+      }
+      return true;
+    });
+    renderMapMarkers();
+    renderTable();
+    updateDatalists();
+    rebuildNameYearChips();
+    $('statTotal').textContent = all.length;
+    $('statShown').textContent = state.filtered.length;
+    $('mapCount').textContent = `（显示 ${state.filtered.length} / ${all.length} 个项目）`;
+    // tableCount 由 renderTable 按逐列筛选后的实际行数设置（含列筛选）
+  }
+
+  /* ---------- 筛选下拉候选（从现有数据聚合） ---------- */
+  function updateDatalists() {
+    const agg = (field, listId) => {
+      const set = new Set();
+      Store.all().forEach(p => {
+        String(p[field] || '').split(/[\s、，,;；]+/).forEach(s => { if (s.trim()) set.add(s.trim()); });
+      });
+      const dl = $(listId);
+      if (dl) dl.innerHTML = [...set].slice(0, 100).map(v => `<option value="${esc(v)}">`).join('');
+    };
+    agg('designer', 'designerList');
+    agg('owner', 'ownerList');
+    agg('contractor', 'contractorList');
+  }
+
+  /* ---------- 地图 ---------- */
+  let map, markerLayer;
+  function initMap() {
+    map = L.map('map', { zoomControl: true }).setView([35.0, 104.0], 4);
+    markerLayer = L.layerGroup().addTo(map);
+    setBaseLayer(state.base);
+    initFullMapControl();
+    // 悬停卡片贴近地图边缘时自动翻转，避免被裁切
+    map.on('tooltipopen', e => {
+      const tip = e.tooltip;
+      if (!tip || !tip.getElement) return;
+      requestAnimationFrame(() => {
+        const el = tip.getElement();
+        if (!el || !el.isConnected) return;
+        // Leaflet 1.9 无 setDirection，改写 options.direction 后重算位置
+        tip.options.direction = 'top';
+        tip.update();
+        const mapRect = map.getContainer().getBoundingClientRect();
+        const tipRect = el.getBoundingClientRect();
+        if (tipRect.top < mapRect.top + 4) {
+          tip.options.direction = 'bottom';
+          tip.update();
+          const r2 = el.getBoundingClientRect();
+          if (r2.bottom > mapRect.bottom - 4) {
+            tip.options.direction = 'right';
+            tip.update();
+          }
+        }
+      });
+    });
+  }
+
+  /* ---------- 全图查看按钮： Leaflet 左上角缩放按钮下方 ---------- */
+  let fullMapOn = false;
+  function initFullMapControl() {
+    const Control = L.Control.extend({
+      options: { position: 'topleft' },
+      onAdd: function () {
+        const box = L.DomUtil.create('div', 'leaflet-bar leaflet-control fullmap-control');
+        const a = L.DomUtil.create('a', 'fullmap-btn', box);
+        a.href = '#'; a.title = '全图查看（隐藏左侧筛选与下方清单）'; a.innerHTML = '⛶';
+        L.DomEvent.disableClickPropagation(box);
+        L.DomEvent.on(a, 'click', ev => { L.DomEvent.preventDefault(ev); toggleFullMap(); });
+        return box;
+      }
+    });
+    new Control().addTo(map);
+  }
+
+  function toggleFullMap() {
+    fullMapOn = !fullMapOn;
+    document.body.classList.toggle('fullmap', fullMapOn);
+    const btn = document.querySelector('.fullmap-btn');
+    if (btn) { btn.innerHTML = fullMapOn ? '⤡' : '⛶'; btn.title = fullMapOn ? '退出全图' : '全图查看（隐藏左侧筛选与下方清单）'; }
+    // 布局变化后让 Leaflet 重新计算尺寸
+    setTimeout(() => { map.invalidateSize(); }, 60);
+  }
+
+  /* ---------- 地图右上角：地区名搜索定位 + 范围显示（天地图） ----------
+   * 数据源：天地图 v2/search（国内直连、毫秒级、支持行政区边界），
+   * 兜底：浏览器未保存 tk 时用内置 tk；网络异常时用本地常用地名库离线定位。
+   */
+  let geoLayer = null, geoResultsList = [], geoSeq = 0;
+  const TDT_SEARCH_TK = 'b6197ec88068e86a86cded2cebe5d5db'; // 内置兜底 tk
+  // 本地常用地名库（离线兜底）：名称 -> [中心lon, 中心lat, minLon, minLat, maxLon, maxLat]
+  const LOCAL_GEO = {
+    '青岛':[120.3779,36.0660,119.509,35.567,121.012,37.149],
+    '青岛市':[120.3779,36.0660,119.509,35.567,121.012,37.149],
+    '城阳区':[120.3911,36.3073,120.101,36.174,120.578,36.399],
+    '市南区':[120.3833,36.0668,120.20,35.98,120.55,36.16],
+    '市北区':[120.3750,36.0900,120.28,36.02,120.47,36.17],
+    '黄岛区':[120.1916,35.9510,119.90,35.60,120.60,36.30],
+    '西海岸新区':[120.1916,35.9510,119.90,35.60,120.60,36.30],
+    '崂山区':[120.4600,36.1000,120.35,36.00,120.60,36.25],
+    '即墨区':[120.4500,36.3900,120.20,36.25,120.75,36.55],
+    '胶州市':[120.0970,36.2800,119.85,36.10,120.35,36.45],
+    '平度市':[119.9600,36.7800,119.60,36.55,120.35,37.00],
+    '莱西市':[120.5300,36.8900,120.25,36.65,120.80,37.10],
+    '济南':[117.1201,36.6512,116.10,35.83,117.77,36.97],
+    '济南市':[117.1201,36.6512,116.10,35.83,117.77,36.97],
+    '烟台':[121.4481,37.4638,120.73,37.00,122.29,37.91],
+    '潍坊':[119.1616,36.7098,118.58,36.25,119.80,37.05],
+    '淄博':[118.0580,36.8130,117.80,36.40,118.40,37.20],
+    '临沂':[118.3560,35.1040,117.80,34.60,118.90,35.70],
+    '威海':[122.1210,37.5130,121.70,37.20,122.60,37.75],
+    '日照':[119.5260,35.4160,119.00,35.00,120.00,35.85],
+    '济宁':[116.5870,35.4140,116.00,35.00,117.20,35.90],
+    '泰安':[117.1230,36.1950,116.60,35.80,117.70,36.60],
+    '德州':[116.3580,37.4540,115.80,37.00,116.90,37.95],
+    '滨州':[117.9750,37.3820,117.50,37.00,118.40,37.85],
+    '东营':[118.6740,37.4340,118.10,37.10,119.20,37.85],
+    '聊城':[115.9830,36.4540,115.50,36.00,116.50,36.95],
+    '菏泽':[115.4310,35.2330,114.90,34.80,116.00,35.75],
+    '枣庄':[117.2880,34.8540,116.80,34.40,117.80,35.30],
+    '北京':[116.4074,39.9042,115.40,39.40,117.50,41.10],
+    '北京市':[116.4074,39.9042,115.40,39.40,117.50,41.10],
+    '上海':[121.4737,31.2304,120.85,30.70,122.20,31.90],
+    '上海市':[121.4737,31.2304,120.85,30.70,122.20,31.90],
+    '天津':[117.2000,39.1340,116.70,38.60,117.90,39.40],
+    '重庆':[106.5516,29.5630,105.30,28.20,107.90,30.40],
+    '广州':[113.2644,23.1291,112.90,22.90,113.60,23.50],
+    '深圳':[114.0579,22.5431,113.70,22.40,114.60,22.90],
+    '南京':[118.7969,32.0603,118.30,31.70,119.20,32.40],
+    '杭州':[120.1551,30.2741,119.70,29.90,120.70,30.60],
+    '武汉':[114.3055,30.5928,113.70,30.10,115.10,31.00],
+    '西安':[108.9398,34.3416,108.50,33.90,109.60,34.65],
+    '成都':[104.0665,30.5723,103.50,30.10,104.90,31.00],
+    '郑州':[113.6254,34.7466,113.10,34.30,114.20,35.10],
+    '沈阳':[123.4650,41.8057,122.90,41.40,124.00,42.20],
+    '大连':[121.6147,38.9140,121.00,38.60,122.20,39.30],
+    '哈尔滨':[126.5350,45.8030,126.00,45.40,127.20,46.20],
+    '长春':[125.3235,43.8171,124.80,43.40,125.90,44.20],
+    '石家庄':[114.5149,38.0428,114.00,37.70,115.00,38.50],
+    '太原':[112.5489,37.8570,112.20,37.60,112.90,38.10],
+    '长沙':[112.9388,28.2280,112.50,27.90,113.30,28.60],
+    '南昌':[115.8580,28.6829,115.40,28.40,116.30,29.00],
+    '合肥':[117.2272,31.8206,116.70,31.50,117.80,32.20],
+    '福州':[119.2965,26.0745,118.90,25.80,119.70,26.40],
+    '厦门':[118.0894,24.4798,117.80,24.20,118.40,24.70],
+    '昆明':[102.8329,24.8801,102.20,24.40,103.50,25.30],
+    '贵阳':[106.6302,26.6470,106.30,26.40,107.00,26.90],
+    '南宁':[108.3669,22.8170,107.90,22.50,108.80,23.10],
+    '海口':[110.3312,20.0304,110.00,19.80,110.60,20.20],
+    '兰州':[103.8343,36.0611,103.40,35.80,104.30,36.30],
+    '银川':[106.2309,38.4872,105.90,38.30,106.60,38.70],
+    '西宁':[101.7782,36.6171,101.50,36.40,102.10,36.90],
+    '乌鲁木齐':[87.6168,43.8256,87.30,43.60,88.00,44.00],
+    '拉萨':[91.1322,29.6604,90.90,29.50,91.40,29.80]
+  };
+  function localGeoLookup(q) {
+    const keys = Object.keys(LOCAL_GEO);
+    let k = keys.find(x => x === q) ||
+            keys.find(x => x.indexOf(q) >= 0) ||
+            keys.find(x => q.indexOf(x) >= 0);
+    if (!k) return null;
+    const a = LOCAL_GEO[k];
+    return { name: k, desc: '本地地名库（离线）', lon: a[0], lat: a[1], bound: [a[2], a[3], a[4], a[5]] };
+  }
+
+  function initGeoSearch() {
+    const q = $('geoInput') || document.querySelector('.geo-search input');
+    const btn = $('geoBtn');
+    if (!q) return;
+    const doSearch = () => geoSearch(q.value);
+    if (btn) btn.onclick = doSearch;
+    q.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') doSearch(); };
+    let t;
+    q.oninput = () => { clearTimeout(t); t = setTimeout(() => geoSearch(q.value, true), 450); };
+  }
+
+  // 归一化天地图返回为统一结构：{name, desc, lat, lon, bound:[minLon,minLat,maxLon,maxLat] 或 null}
+  function normTdt(data) {
+    let items = [];
+    if (data.resultType === 3 && data.area) {
+      const a = data.area;
+      const bl = String(a.bound || '').split(',').map(Number);
+      const ll = String(a.lonlat || '').split(',').map(Number);
+      items.push({
+        name: a.name || '', desc: '行政区划 · ' + (a.adminCode || ''),
+        lon: ll[0], lat: ll[1],
+        bound: bl.length === 4 ? [bl[0], bl[1], bl[2], bl[3]] : null
+      });
+    } else if (Array.isArray(data.pois)) {
+      items = data.pois.slice(0, 10).map(p => {
+        const ll = String(p.lonlat || '').split(',').map(Number);
+        return { name: p.name || '', desc: p.address || '', lon: ll[0], lat: ll[1], bound: null };
+      });
+    }
+    return items.filter(x => isFinite(x.lat) && isFinite(x.lon));
+  }
+
+  async function geoSearch(query, suggestOnly) {
+    const q = String(query || '').trim();
+    const box = $('geoResults');
+    if (!q) { if (box) box.classList.remove('show'); return; }
+    const mySeq = ++geoSeq; // 防止旧请求覆盖新结果
+    const tk = Store.getToken() || TDT_SEARCH_TK;
+    if (box) { box.innerHTML = '<div class="geo-result" style="color:var(--muted);cursor:default">搜索中…</div>'; box.classList.add('show'); }
+    let items = [], usedLocal = false;
+    try {
+      const postStr = JSON.stringify({ keyWord: q, level: 12, mapBound: '73,3,135,54', queryType: 1, count: 10 });
+      const url = 'https://api.tianditu.gov.cn/v2/search?postStr=' + encodeURIComponent(postStr) + '&type=query&tk=' + encodeURIComponent(tk);
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 8000);
+      let data;
+      try {
+        const resp = await fetch(url, { signal: ctrl.signal });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        data = await resp.json();
+      } finally { clearTimeout(timer); }
+      if (data.status && data.status.infocode !== 1000) throw new Error(data.status.cndesc || '服务异常');
+      items = normTdt(data);
+      if (!items.length) {
+        if (mySeq !== geoSeq) return;
+        if (!suggestOnly) toast('未找到“' + q + '”，试试更完整的名称（如“青岛市城阳区”）');
+        if (box) box.classList.remove('show');
+        return;
+      }
+    } catch (e) {
+      const local = localGeoLookup(q);
+      if (local) { items = [local]; usedLocal = true; }
+      else {
+        if (mySeq !== geoSeq) return;
+        if (!suggestOnly) toast('地区搜索失败：' + (e.name === 'AbortError' ? '网络超时' : '请检查网络后重试'));
+        if (box) box.classList.remove('show');
+        return;
+      }
+    }
+    if (mySeq !== geoSeq) return;
+    geoResultsList = items;
+    if (items.length === 1 || !suggestOnly) {
+      selectGeoResult(0);
+      if (usedLocal && !suggestOnly) toast('网络较慢，已用本地地名库定位');
+      if (box) box.classList.remove('show');
+    } else {
+      if (box) {
+        box.innerHTML = items.map((d, i) => `<div class="geo-result" data-i="${i}">${esc(d.name)}<small>${esc(d.desc)}</small></div>`).join('');
+        box.classList.add('show');
+        box.querySelectorAll('.geo-result').forEach(el => {
+          el.onclick = () => { selectGeoResult(+el.dataset.i); box.classList.remove('show'); };
+        });
+      }
+    }
+  }
+
+  function selectGeoResult(i) {
+    const d = geoResultsList[i];
+    if (!d || !map) return;
+    const lat = +d.lat, lon = +d.lon;
+    if (geoLayer) { map.removeLayer(geoLayer); geoLayer = null; }
+    if (d.bound && d.bound.length === 4) {
+      const [minLon, minLat, maxLon, maxLat] = d.bound;
+      const bounds = L.latLngBounds([minLat, minLon], [maxLat, maxLon]);
+      geoLayer = L.rectangle(bounds, { color: '#2f6fed', weight: 2, fillColor: '#2f6fed', fillOpacity: 0.08, dashArray: '5 5' }).addTo(map);
+      map.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
+    } else {
+      geoLayer = L.circle([lat, lon], { radius: 3000, color: '#2f6fed', weight: 2, fillColor: '#2f6fed', fillOpacity: 0.08 }).addTo(map);
+      map.setView([lat, lon], 13);
+    }
+    const info = $('geoAreaInfo');
+    if (info) {
+      info.innerHTML = `📍 已定位：<b>${esc(d.name)}</b><br><span style="color:var(--muted)">${esc(d.desc || '')} · 蓝色虚线范围为大致边界</span> <button id="geoClear" style="margin-left:6px;font-size:11px;padding:2px 7px;border:1px solid var(--line);background:#fff;border-radius:5px">清除</button>`;
+      info.classList.add('show');
+      $('geoClear').onclick = clearGeoArea;
+    }
+  }
+  function clearGeoArea() {
+    if (geoLayer) { map.removeLayer(geoLayer); geoLayer = null; }
+    const info = $('geoAreaInfo'); if (info) info.classList.remove('show');
+    const box = $('geoResults'); if (box) box.classList.remove('show');
+  }
+
+  function clearBaseLayers() {
+    if (map._baseLayers) { map._baseLayers.forEach(l => map.removeLayer(l)); }
+    map._baseLayers = [];
+  }
+
+  function setBaseLayer(base) {
+    clearBaseLayers();
+    const tk = Store.getToken();
+    let layers = [];
+    if (base === 'tdt_img' || base === 'tdt_vec') {
+      if (!tk) {
+        base = 'osm';
+        showHint(true);
+      } else {
+        showHint(false);
+        const img = base === 'tdt_img';
+        const baseUrl = img
+          ? `https://t{s}.tianditu.gov.cn/img_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=img&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&tk=${tk}`
+          : `https://t{s}.tianditu.gov.cn/vec_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=vec&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&tk=${tk}`;
+        const annoUrl = `https://t{s}.tianditu.gov.cn/cia_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=cia&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&tk=${tk}`;
+        const baseLayer = L.tileLayer(baseUrl, { maxZoom: 18, subdomains: '01234567', attribution: '© 天地图' }).addTo(map);
+        const annoLayer = L.tileLayer(annoUrl, { maxZoom: 18, subdomains: '01234567' }).addTo(map);
+        layers = [baseLayer, annoLayer];
+      }
+    } else {
+      showHint(false);
+    }
+    if (base === 'osm') {
+      const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 18, attribution: '© OpenStreetMap'
+      }).addTo(map);
+      layers.push(osm);
+    }
+    map._baseLayers = layers;
+    state.base = base;
+    localStorage.setItem('geotech_base', base);
+    document.querySelectorAll('#baseSeg button').forEach(b => b.classList.toggle('on', b.dataset.base === base));
+  }
+
+  function showHint(needKey) {
+    const h = $('mapHint');
+    if (needKey) {
+      h.innerHTML = '⚠ 当前为<b>演示底图</b>（OpenStreetMap）。要使用天地图影像/矢量，请点击右上角「地图设置」填入免费的浏览器端 tk。';
+    } else {
+      h.innerHTML = '提示：点击地图标记查看项目详情与施工照片。';
+    }
+  }
+
+  function markerColor(p) {
+    return p.accepted === '是' ? '#1eaa6a' : (p.accepted === '否' ? '#d04343' : '#e08b1e');
+  }
+
+  /* ---------- 悬停卡片：项目名称 + 施工照片 ---------- */
+  // 照片来源可能是：base64 dataURL / 服务器相对路径 / http(s) 链接，统一补全
+  function photoSrc(src) {
+    const s = String(src || '').trim();
+    if (!s) return '';
+    if (/^(data:|https?:|blob:|\/)/i.test(s)) return s;
+    // 服务器归档路径：站点根目录相对路径
+    return s;
+  }
+  function hoverCardHtml(p, color) {
+    const photos = (p.photos || []).map(photoSrc).filter(Boolean);
+    const thumbs = photos.slice(0, 4);
+    let html = `<div class="hover-card">
+      <div class="hc-title" title="${esc(p.name)}">${esc(p.name || '未命名项目')}</div>
+      <div class="hc-meta">
+        ${p.code ? `<span class="hc-chip">编号 ${esc(p.code)}</span>` : ''}
+        ${p.level ? `<span class="hc-chip">${esc(p.level)}</span>` : ''}
+        ${p.depth ? `<span class="hc-chip">深 ${esc(p.depth)}m</span>` : ''}
+        <span class="hc-chip hc-acc" style="border-color:${color};color:${color}">验收 ${esc(p.accepted || '—')}</span>
+      </div>`;
+    if (thumbs.length) {
+      html += `<div class="hc-photos">` + thumbs.map((src, i) =>
+        `<img class="hc-photo" src="${esc(src)}" alt="施工照片${i + 1}"
+              onerror="this.closest('.hc-photos')&&this.remove()"
+              onclick="window.__zoom('${esc(src).replace(/'/g, "%27")}')">`).join('') +
+        `</div>`;
+      html += `<div class="hc-more">共 ${photos.length} 张照片${photos.length > thumbs.length ? '（显示前 ' + thumbs.length + ' 张）' : ''} · 点击查看大图</div>`;
+    } else {
+      html += `<div class="hc-nophoto">暂无施工照片</div>`;
+    }
+    html += `</div>`;
+    return html;
+  }
+
+  function renderMapMarkers() {
+    markerLayer.clearLayers();
+    state.filtered.forEach(p => {
+      const lat = Number(p.lat), lng = Number(p.lng);
+      if (!isFinite(lat) || !isFinite(lng)) return;
+      const color = markerColor(p);
+      const icon = L.divIcon({
+        className: '',
+        html: `<div class="proj-marker" style="background:${color}"><span>${esc((p.name||'项').slice(0,1))}</span></div>`,
+        iconSize: [26, 26], iconAnchor: [13, 26]
+      });
+      const m = L.marker([lat, lng], { icon }).addTo(markerLayer);
+      const photoCount = (p.photos || []).length;
+      // 双击地图标记：立刻以该项目为中心缩放到最大级别
+      m.on('dblclick', e => {
+        if (e && e.originalEvent) { e.originalEvent.preventDefault(); e.originalEvent.stopPropagation(); }
+        map.setView([lat, lng], map.getMaxZoom(), { animate: true });
+        m.openPopup();
+      });
+      // 鼠标悬停：显示项目名称与施工照片（内容惰性生成，避免大图 base64 常驻内存）
+      m.bindTooltip(() => hoverCardHtml(p, color), {
+        className: 'marker-hover',
+        direction: 'top',
+        offset: [0, -24],
+        opacity: 1,
+        interactive: true,
+        sticky: false
+      });
+      m.bindPopup(`
+        <div style="min-width:190px;font-family:inherit">
+          <div style="font-weight:700;color:#16324f;margin-bottom:5px">${esc(p.name)}</div>
+          <div style="font-size:12px;color:#5b6b7f;line-height:1.8">
+            ${p.level ? '等级：'+esc(p.level)+'<br>' : ''}
+            ${p.depth ? '深度：'+esc(p.depth)+' m<br>' : ''}
+            ${p.support ? '支护：'+esc(p.support)+'<br>' : ''}
+            ${p.designer ? '设计人：'+esc(p.designer)+'<br>' : ''}
+            ${p.designDate ? '设计时间：'+esc(p.designDate)+'<br>' : ''}
+            验收：<b style="color:${color}">${esc(p.accepted||'—')}</b>　回填：${esc(p.backfilled||'—')}<br>
+            照片：${photoCount} 张
+          </div>
+          <button onclick="window.__openDetail('${p.id}')" style="margin-top:8px;width:100%;background:#2f6fed;color:#fff;border:none;border-radius:7px;padding:7px;font-weight:600">查看详情与照片</button>
+        </div>`);
+    });
+  }
+
+  /* ---------- 表格（列可隐藏 / 逐列筛选 / 双击定位） ---------- */
+  function pill(val) {
+    if (!val) return '<span class="pill gray">—</span>';
+    const cls = val === '是' ? 'g' : (val === '否' ? 'r' : 'o');
+    return `<span class="pill ${cls}">${esc(val)}</span>`;
+  }
+
+  // 清单列定义：key=字段, label=表头, type=筛选类型(text/enum/number), opts=枚举项
+  const TABLE_COLS = [
+    { key:'name',       label:'项目名称', type:'text' },
+    { key:'code',       label:'编号',     type:'text' },
+    { key:'level',      label:'等级',     type:'enum', opts:LEVEL_OPTS },
+    { key:'depth',      label:'深度(m)',  type:'number' },
+    { key:'contractAmount', label:'合同额(万)', type:'number' },
+    { key:'support',    label:'支护形式', type:'text' },
+    { key:'waterstop',  label:'止水形式', type:'text' },
+    { key:'designer',   label:'设计人',   type:'text' },
+    { key:'owner',      label:'建设单位', type:'text' },
+    { key:'contractor', label:'施工单位', type:'text' },
+    { key:'projStatus', label:'状态',     type:'enum', opts:PROJSTATUS_OPTS },
+    { key:'designDate', label:'设计时间', type:'text' },
+    { key:'accepted',   label:'验收',     type:'enum', opts:YESNO_OPTS },
+    { key:'backfilled', label:'回填',     type:'enum', opts:YESNO_OPTS },
+    { key:'photos',     label:'照片',     type:'none' }
+  ];
+  const ACTION_COL = { key:'__actions', label:'操作' };
+  const COLS_KEY = 'geotech_cols_v1';
+  const COLFILTER_KEY = 'geotech_colfilter_v1';
+
+  // 默认显示列
+  const DEFAULT_VISIBLE = ['name','code','level','depth','contractAmount','support','waterstop','designer','designDate','accepted','backfilled','photos'];
+
+  function getVisibleCols() {
+    try {
+      const raw = localStorage.getItem(COLS_KEY);
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) return arr.filter(k => TABLE_COLS.some(c => c.key === k));
+      }
+    } catch (e) { /* ignore */ }
+    return DEFAULT_VISIBLE.slice();
+  }
+  function saveVisibleCols(arr) { localStorage.setItem(COLS_KEY, JSON.stringify(arr)); }
+
+  function getColFilters() {
+    try {
+      const raw = localStorage.getItem(COLFILTER_KEY);
+      if (raw) { const o = JSON.parse(raw); if (o && typeof o === 'object') return o; }
+    } catch (e) { /* ignore */ }
+    return {};
+  }
+  function saveColFilters(o) { localStorage.setItem(COLFILTER_KEY, JSON.stringify(o)); }
+  state.colFilters = getColFilters();
+
+  function colValue(p, key) {
+    if (key === 'photos') return (p.photos || []).length ? `${p.photos.length} 张` : '';
+    return p[key] == null ? '' : String(p[key]);
+  }
+
+  // 逐列筛选：text 模糊 / enum 精确 / number 支持 最小值-最大值、>x、<x
+  function matchColFilter(p, key, raw) {
+    if (!raw) return true;
+    const col = TABLE_COLS.find(c => c.key === key);
+    const v = colValue(p, key);
+    if (col && col.type === 'number') {
+      const n = parseFloat(v);
+      const s = raw.trim();
+      let m = s.match(/^>([\d.]+)$/);
+      if (m) return isFinite(n) && n > +m[1];
+      m = s.match(/^<([\d.]+)$/);
+      if (m) return isFinite(n) && n < +m[1];
+      m = s.match(/^([\d.]+)\s*-\s*([\d.]+)$/);
+      if (m) return isFinite(n) && n >= +m[1] && n <= +m[2];
+      return isFinite(n) && Math.abs(n - (parseFloat(s) || 0)) < 1e-9;
+    }
+    if (col && col.type === 'enum') return v === raw;
+    return v.toLowerCase().indexOf(String(raw).toLowerCase()) >= 0;
+  }
+
+  function renderTableHead() {
+    const vis = getVisibleCols();
+    const cols = vis.map(k => TABLE_COLS.find(c => c.key === k)).filter(Boolean);
+    let h = '<tr>';
+    cols.forEach(c => { h += `<th data-key="${c.key}">${c.label}</th>`; });
+    h += `<th>${ACTION_COL.label}</th></tr>`;
+    // 筛选行
+    h += '<tr class="col-filter-row">';
+    cols.forEach(c => {
+      h += `<th data-key="${c.key}">${colFilterInput(c)}</th>`;
+    });
+    h += '<th></th></tr>';
+    $('dataThead').innerHTML = h;
+    bindColFilterInputs();
+  }
+
+  function colFilterInput(c) {
+    if (c.type === 'none') return '';
+    const val = esc(state.colFilters[c.key] || '');
+    if (c.type === 'enum' && c.opts) {
+      let s = `<select class="col-filter-input" data-key="${c.key}"><option value="">全部</option>`;
+      c.opts.forEach(o => { s += `<option value="${esc(o)}"${(state.colFilters[c.key]||'')===o?' selected':''}>${esc(o)}</option>`; });
+      return s + '</select>';
+    }
+    const ph = c.type === 'number' ? '如 10-100 / >50' : '筛选…';
+    return `<input class="col-filter-input" type="text" data-key="${c.key}" value="${val}" placeholder="${ph}">`;
+  }
+
+  function bindColFilterInputs() {
+    document.querySelectorAll('#dataThead .col-filter-input').forEach(el => {
+      const handler = () => {
+        const k = el.dataset.key;
+        state.colFilters[k] = el.value.trim();
+        saveColFilters(state.colFilters);
+        // 不重建表头，只刷新数据行，保持输入焦点
+        renderTableBody();
+        $('statShown').textContent = state.tableShown.length;
+      };
+      if (el.tagName === 'SELECT') el.onchange = handler;
+      else { el.oninput = handler; el.onkeydown = e => e.stopPropagation(); }
+    });
+  }
+
+  // 外部清空列筛选后，把筛选框 DOM 值同步为空
+  function syncColFilterInputs() {
+    document.querySelectorAll('#dataThead .col-filter-input').forEach(el => {
+      el.value = state.colFilters[el.dataset.key] || '';
+    });
+  }
+
+  // 表头签名：仅当可见列结构变化时才重建 thead，避免输入列筛选框时 DOM 被销毁失去焦点
+  let _lastHeadSig = '';
+  function renderTable() {
+    const vis = getVisibleCols();
+    const sig = vis.join(',');
+    if (sig !== _lastHeadSig) { renderTableHead(); _lastHeadSig = sig; }
+    renderTableBody();
+  }
+
+  function renderTableBody() {
+    const vis = getVisibleCols();
+    const cols = vis.map(k => TABLE_COLS.find(c => c.key === k)).filter(Boolean);
+
+    // 逐列筛选后再展示
+    const list = state.filtered.filter(p =>
+      Object.keys(state.colFilters).every(k => {
+        if (!state.colFilters[k]) return true;
+        if (!vis.includes(k)) return true; // 隐藏列的筛选不生效
+        return matchColFilter(p, k, state.colFilters[k]);
+      })
+    );
+    state.tableShown = list;
+
+    const tb = $('tbody');
+    const span = cols.length + 1;
+    if (list.length === 0) {
+      tb.innerHTML = `<tr><td colspan="${span}" class="empty">没有符合条件的项目。试试调整筛选条件，或登记一个新项目。</td></tr>`;
+    } else {
+      tb.innerHTML = list.map(p => `
+        <tr data-id="${p.id}" title="双击此行在地图中定位">
+          ${cols.map(c => `<td${c.key==='name'?' class="name"':''}>${renderCell(p, c)}</td>`).join('')}
+          <td class="row-actions">
+            <button onclick="window.__editProject('${p.id}')">编辑</button>
+            <button class="del" onclick="window.__deleteProject('${p.id}')">删</button>
+          </td>
+        </tr>`).join('');
+      // 单击项目名开详情；双击整行定位
+      tb.querySelectorAll('tr[data-id]').forEach(tr => {
+        const id = tr.dataset.id;
+        tr.querySelector('td.name') && (tr.querySelector('td.name').onclick = () => window.__openDetail(id));
+        tr.ondblclick = () => window.__locateRow(id);
+      });
+    }
+    $('tableCount').textContent = `${list.length} 条记录`;
+  }
+
+  function renderCell(p, c) {
+    const v = p[c.key];
+    switch (c.key) {
+      case 'name': return esc(p.name);
+      case 'level': return v ? `<span class="pill b">${esc(v)}</span>` : '—';
+      case 'accepted': case 'backfilled': return pill(v);
+      case 'projStatus': return v ? `<span class="pill o">${esc(v)}</span>` : '—';
+      case 'contractAmount': return v !== '' && v != null ? `¥${esc(v)}` : '—';
+      case 'photos': return (p.photos||[]).length ? `<span class="pill b">${p.photos.length} 张</span>` : '—';
+      default: return esc(v || '—');
+    }
+  }
+
+  // 双击行 → 地图定位并弹出标记
+  function locateRow(id) {
+    const p = Store.get(id);
+    if (!p) return;
+    const lat = +p.lat, lng = +p.lng;
+    if (!isFinite(lat) || !isFinite(lng)) { toast('该项目未录入经纬度，无法定位（可在编辑中转换坐标）'); return; }
+    closeDetail();
+    map.flyTo([lat, lng], 16, { duration: 0.8 });
+    // 找到对应 marker 并打开弹窗
+    const target = state.filtered.find(x => x.id === id);
+    if (target) {
+      markerLayer.eachLayer(m => {
+        const ml = m.getLatLng();
+        if (Math.abs(ml.lat - lat) < 1e-6 && Math.abs(ml.lng - lng) < 1e-6) m.openPopup();
+      });
+    }
+    // 高亮行
+    document.querySelectorAll('#tbody tr[data-id]').forEach(tr => tr.classList.toggle('hl', tr.dataset.id === id));
+  }
+
+  /* ---------- 详情抽屉 ---------- */
+  function openDetail(id) {
+    const p = Store.get(id);
+    if (!p) return;
+    state.current = p;
+    $('dName').textContent = p.name || '未命名项目';
+    $('dMeta').textContent = [p.code, p.locationDesc].filter(Boolean).join(' · ') || '暂无位置信息';
+    const item = (k, v, full) => v ? `<div class="info-item${full?' full':''}"><div class="k">${k}</div><div class="v">${esc(v)}</div></div>` : '';
+    let html = '<div class="info-grid">';
+    html += item('项目编号', p.code) + item('工程类型', p.projType);
+    html += item('项目状态', p.projStatus) + item('设计日期', p.designDate);
+    html += item('设计等级', p.level) + item('开挖深度', p.depth ? p.depth + ' m' : '');
+    html += item('合同额', p.contractAmount !== '' && p.contractAmount != null ? '¥' + p.contractAmount + ' 万元' : '') + item('项目位置', p.locationDesc);
+    html += item('支护形式', p.support) + item('止水形式', p.waterstop);
+    if (p.supportExtra) html += item('支护形式补充', p.supportExtra);
+    if (p.waterstopExtra) html += item('止水形式补充', p.waterstopExtra);
+    html += item('是否验收', p.accepted) + item('是否回填', p.backfilled);
+    html += item('设计人', p.designer) + item('设计单位', p.designUnit);
+    html += item('建设单位', p.owner) + item('建设单位联系人', p.ownerContact);
+    html += item('施工单位', p.contractor) + item('施工单位联系人', p.contractorContact);
+    if (p.review) html += item('评审进度', p.review, true);
+    html += item('纬度', p.lat) + item('经度', p.lng);
+    if (p.x != null && p.x !== '') {
+      html += item('X坐标(北向)', p.x) + item('Y坐标(东向)', p.y);
+      html += item('带号/中央子午线', [p.zone, p.cm].filter(v => v !== '' && v != null).join(' / ')) + item('坐标系', p.coordSys);
+    }
+    if (p.locationDesc) html += `<div class="info-item full"><div class="k">项目位置</div><div class="v">${esc(p.locationDesc)}</div></div>`;
+    if (p.remark) html += `<div class="info-item full"><div class="k">备注</div><div class="v" style="font-weight:400">${esc(p.remark)}</div></div>`;
+    html += '</div>';
+
+    html += '<div class="sec-title">📷 施工照片</div>';
+    const photos = p.photos || [];
+    if (photos.length) {
+      html += '<div class="photo-grid">' + photos.map(src =>
+        `<img src="${esc(src)}" onclick="window.__zoom('${esc(src).replace(/'/g,"%27")}')" alt="施工照片">`).join('') + '</div>';
+    } else {
+      html += '<div class="no-photo">暂无施工照片。可点「编辑项目」上传或添加图片链接。</div>';
+    }
+    $('drawerBody').innerHTML = html;
+    $('drawerMask').classList.add('show');
+    $('drawer').classList.add('show');
+  }
+
+  function closeDetail() {
+    $('drawerMask').classList.remove('show');
+    $('drawer').classList.remove('show');
+  }
+
+  /* ---------- 支护/止水 多选面板 ---------- */
+  function renderPicker(containerId, groups, currentValues) {
+    const box = $(containerId);
+    const selected = splitMulti(currentValues);
+    let h = '';
+    Object.keys(groups).forEach(cat => {
+      h += `<div class="pick-group"><div class="pick-cat">${esc(cat)}</div><div class="pick-items">`;
+      groups[cat].forEach(name => {
+        const v = cat + ':' + name;
+        const on = selected.indexOf(v) >= 0 || selected.indexOf(name) >= 0;
+        h += `<label class="pick-item${on ? ' on' : ''}"><input type="checkbox" value="${esc(v)}"${on ? ' checked' : ''}>${esc(name)}</label>`;
+      });
+      h += '</div></div>';
+    });
+    box.innerHTML = h;
+    box.querySelectorAll('input[type=checkbox]').forEach(cb => {
+      cb.onchange = () => {
+        cb.parentElement.classList.toggle('on', cb.checked);
+        syncPickerValue(containerId);
+      };
+    });
+  }
+  function syncPickerValue(containerId) {
+    const box = $(containerId);
+    const vals = [...box.querySelectorAll('input:checked')].map(cb => cb.value);
+    const target = containerId === 'supportPicker' ? 'fldSupport' : 'fldWaterstop';
+    $(target).value = joinMulti(vals);
+  }
+  const WATERSTOP_GROUPS = { '止水形式': WATERSTOP_OPTS };
+  function initPickers() {
+    renderPicker('supportPicker', SUPPORT_GROUPS, '');
+    renderPicker('waterstopPicker', WATERSTOP_GROUPS, '');
+  }
+  function setPickerValues(containerId, values) {
+    renderPicker(containerId, containerId === 'supportPicker' ? SUPPORT_GROUPS : WATERSTOP_GROUPS, values);
+    syncPickerValue(containerId);
+  }
+
+  /* ---------- 表单 ---------- */
+  const FIELD_MAP = {
+    name:'fldName', code:'fldCode', locationDesc:'fldLocationDesc', lat:'fldLat', lng:'fldLng',
+    projType:'fldProjType', projStatus:'fldProjStatus',
+    level:'fldLevel', depth:'fldDepth', contractAmount:'fldContractAmount', support:'fldSupport', supportExtra:'fldSupportExtra',
+    waterstop:'fldWaterstop', waterstopExtra:'fldWaterstopExtra', accepted:'fldAccepted',
+    backfilled:'fldBackfilled', designDate:'fldDesignDate', designer:'fldDesigner',
+    owner:'fldOwner', ownerContact:'fldOwnerContact', designUnit:'fldDesignUnit',
+    contractor:'fldContractor', contractorContact:'fldContractorContact', review:'fldReview',
+    registrant:'fldRegistrant', remark:'fldRemark'
+  };
+
+  /* ---------- 表单内嵌选点地图 ---------- */
+  let formMap = null, formMarker = null;
+  function initFormMap() {
+    if (formMap) return;
+    formMap = L.map('formMap', { zoomControl: true }).setView([36.0, 120.3], 6);
+    setFormMapBase();
+    // 点击地图落点
+    formMap.on('click', e => setFormPoint(e.latlng.lat, e.latlng.lng, true));
+  }
+
+  function setFormMapBase() {
+    if (!formMap) return;
+    if (formMap._baseLayer) formMap.removeLayer(formMap._baseLayer);
+    const tk = Store.getToken();
+    let layer;
+    if (tk) {
+      const base = state.base === 'tdt_vec' ? 'vec' : 'img';
+      layer = L.tileLayer(
+        `https://t{s}.tianditu.gov.cn/${base}_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=${base}&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&tk=${tk}`,
+        { maxZoom: 18, subdomains: '01234567', attribution: '© 天地图' }
+      );
+    } else {
+      layer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 18, attribution: '© OpenStreetMap'
+      });
+    }
+    layer.addTo(formMap);
+    formMap._baseLayer = layer;
+  }
+
+  // 在表单地图上设置标记点并回填经纬度；fromClick=true 时更新输入框
+  function setFormPoint(lat, lng, updateInputs) {
+    if (!formMap) return;
+    if (formMarker) formMap.removeLayer(formMarker);
+    const icon = L.divIcon({
+      className: '',
+      html: '<div class="form-marker"></div>',
+      iconSize: [24, 24], iconAnchor: [12, 24]
+    });
+    formMarker = L.marker([lat, lng], { icon, draggable: true }).addTo(formMap);
+    // 拖动标记时实时更新
+    formMarker.on('dragend', ev => {
+      const p = ev.target.getLatLng();
+      $('fldLat').value = p.lat.toFixed(6);
+      $('fldLng').value = p.lng.toFixed(6);
+      $('formMapCoord').textContent = `已选位置：${p.lat.toFixed(6)}, ${p.lng.toFixed(6)}（可继续拖动标记微调）`;
+    });
+    if (updateInputs) {
+      $('fldLat').value = lat.toFixed(6);
+      $('fldLng').value = lng.toFixed(6);
+    }
+    $('formMapCoord').textContent = `已选位置：${lat.toFixed(6)}, ${lng.toFixed(6)}（可拖动标记微调）`;
+  }
+
+  function clearFormPoint() {
+    if (formMarker && formMap) formMap.removeLayer(formMarker);
+    formMarker = null;
+    $('fldLat').value = '';
+    $('fldLng').value = '';
+    $('formMapCoord').textContent = '尚未选点';
+  }
+
+  // 打开表单后同步地图（modal 显示后才能正确计算尺寸）
+  function refreshFormMap(project) {
+    if (!formMap) return;
+    setTimeout(() => {
+      formMap.invalidateSize();
+      setFormMapBase();
+      const lat = project ? +project.lat : NaN, lng = project ? +project.lng : NaN;
+      if (isFinite(lat) && isFinite(lng) && String(project.lat) !== '') {
+        formMap.setView([lat, lng], 13, { animate: false });
+        setFormPoint(lat, lng, false);
+      } else {
+        formMap.setView([36.0, 120.3], 6, { animate: false });
+        if (formMarker) { formMap.removeLayer(formMarker); formMarker = null; }
+        $('formMapCoord').textContent = '尚未选点';
+      }
+    }, 60);
+  }
+
+  function openForm(project) {
+    $('formTitle').textContent = project ? '编辑项目' : '登记项目';
+    $('fldId').value = project ? project.id : '';
+    Object.keys(FIELD_MAP).forEach(k => {
+      if (k === 'support' || k === 'waterstop') return; // 由多选面板接管
+      $(FIELD_MAP[k]).value = project ? (project[k] != null ? project[k] : '') : '';
+    });
+    // 多选面板回填（兼容旧数据：无类别前缀的值也能勾中）
+    setPickerValues('supportPicker', project ? project.support : '');
+    setPickerValues('waterstopPicker', project ? project.waterstop : '');
+    // 坐标区
+    $('fldX').value = project && project.x != null ? project.x : '';
+    $('fldY').value = project && project.y != null ? project.y : '';
+    $('fldZoneMode').value = project && project.zone ? 'zone3' : (project && project.cm ? 'cm' : 'zone3');
+    $('fldZoneVal').value = project && project.zone ? project.zone : (project && project.cm ? project.cm : '');
+    $('coordResult').textContent = '转换结果会显示在这里';
+    state.formPhotos = project && project.photos ? project.photos.slice() : [];
+    renderFormPhotos();
+    $('modalMask').classList.add('show');
+    refreshFormMap(project);
+  }
+  function closeForm() { $('modalMask').classList.remove('show'); }
+
+  function renderFormPhotos() {
+    const box = $('photosInput');
+    box.innerHTML = '';
+    state.formPhotos.forEach((src, i) => {
+      const d = document.createElement('div'); d.className = 'thumb';
+      d.innerHTML = `<img src="${esc(src)}"><button class="rm" onclick="window.__rmPhoto(${i})">×</button>`;
+      box.appendChild(d);
+    });
+    const add = document.createElement('div'); add.className = 'add-photo';
+    add.innerHTML = '＋<br>上传'; add.onclick = () => $('photoFile').click();
+    box.appendChild(add);
+  }
+
+  function addPhotoSrc(src) { state.formPhotos.push(src); renderFormPhotos(); }
+
+  function handlePhotoFiles(files) {
+    Array.from(files).forEach(file => {
+      if (!file.type.startsWith('image/')) return;
+      const reader = new FileReader();
+      reader.onload = e => {
+        const img = new Image();
+        img.onload = () => {
+          const max = 1280;
+          let w = img.width, h = img.height;
+          if (w > max || h > max) { const r = Math.min(max/w, max/h); w = Math.round(w*r); h = Math.round(h*r); }
+          const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+          cv.getContext('2d').drawImage(img, 0, 0, w, h);
+          addPhotoSrc(cv.toDataURL('image/jpeg', 0.72));
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  /* ---------- 表单内坐标转换 ---------- */
+  function doConvertInForm() {
+    const X = $('fldX').value, Y = $('fldY').value;
+    const mode = $('fldZoneMode').value, zv = $('fldZoneVal').value;
+    if (!X || !Y) { toast('请填写 X、Y 平面坐标'); return; }
+    const r = Gauss.gridToLatLon(X, Y, mode, zv);
+    if (r.error) { $('coordResult').innerHTML = '<span style="color:var(--red)">✕ ' + esc(r.error) + '</span>'; toast(r.error); return; }
+    $('fldLat').value = r.lat.toFixed(6);
+    $('fldLng').value = r.lon.toFixed(6);
+    // 同步到选点地图
+    if (formMap) { formMap.setView([r.lat, r.lon], 13, { animate: false }); setFormPoint(r.lat, r.lon, false); }
+    const warn = (r.warnings || []).length ? '（' + r.warnings.join('；') + '）' : '';
+    $('coordResult').innerHTML =
+      `<span style="color:var(--green)">✓ 转换成功</span>　纬度 <b>${r.lat.toFixed(6)}</b>　经度 <b>${r.lon.toFixed(6)}</b>　` +
+      `<span style="color:var(--muted)">中央子午线 ${r.cm}°${warn}</span>`;
+  }
+
+  function doReverseInForm() {
+    const lat = $('fldLat').value, lon = $('fldLng').value;
+    const mode = $('fldZoneMode').value, zv = $('fldZoneVal').value;
+    if (!lat || !lon) { toast('请填写纬度、经度'); return; }
+    const r = Gauss.latLonToGrid(lat, lon, mode, zv);
+    if (r.error) { $('coordResult').innerHTML = '<span style="color:var(--red)">✕ ' + esc(r.error) + '</span>'; toast(r.error); return; }
+    $('fldX').value = r.x;
+    $('fldY').value = r.y;
+    $('coordResult').innerHTML =
+      `<span style="color:var(--green)">✓ 反算成功</span>　X <b>${r.x}</b>　Y <b>${r.y}</b>　<span style="color:var(--muted)">中央子午线 ${r.cm}°</span>`;
+  }
+
+  function saveForm() {
+    const name = $('fldName').value.trim();
+    const lat = $('fldLat').value.trim(), lng = $('fldLng').value.trim();
+    if (!name) { toast('请填写项目名称'); return; }
+    // 经纬度为选填：留空也能保存，仅不在地图显示（地图标记渲染会跳过无效坐标）
+    let hasCoord = false;
+    if (lat && lng && isFinite(+lat) && isFinite(+lng)) {
+      hasCoord = true;
+    } else if (lat || lng) {
+      // 只填了其中一个，给出提示但仍允许保存为无坐标
+      toast('经纬度不完整，已按“无坐标”保存（可在地图选点补录）');
+    }
+    const mode = $('fldZoneMode').value, zv = $('fldZoneVal').value;
+    const p = {
+      name, code: $('fldCode').value.trim(), locationDesc: $('fldLocationDesc').value.trim(),
+      lat: hasCoord ? +lat : '', lng: hasCoord ? +lng : '',
+      x: $('fldX').value.trim(), y: $('fldY').value.trim(),
+      zone: mode === 'zone3' ? zv : (mode === 'zone6' ? zv : ''),
+      cm: mode === 'cm' ? zv : (mode === 'zone3' ? Gauss.cm3(+zv) : (mode === 'zone6' ? Gauss.cm6(+zv) : '')),
+      coordSys: 'CGCS2000',
+      projType: $('fldProjType').value, projStatus: $('fldProjStatus').value,
+      level: $('fldLevel').value, depth: $('fldDepth').value.trim(),
+      contractAmount: $('fldContractAmount').value.trim(),
+      support: $('fldSupport').value, supportExtra: $('fldSupportExtra').value.trim(),
+      waterstop: $('fldWaterstop').value, waterstopExtra: $('fldWaterstopExtra').value.trim(),
+      accepted: $('fldAccepted').value, backfilled: $('fldBackfilled').value,
+      designDate: $('fldDesignDate').value.trim(), designer: $('fldDesigner').value.trim(),
+      owner: $('fldOwner').value.trim(), ownerContact: $('fldOwnerContact').value.trim(),
+      designUnit: $('fldDesignUnit').value.trim(),
+      contractor: $('fldContractor').value.trim(), contractorContact: $('fldContractorContact').value.trim(),
+      review: $('fldReview').value.trim(), registrant: $('fldRegistrant').value.trim(),
+      remark: $('fldRemark').value.trim(),
+      photos: state.formPhotos.slice()
+    };
+    const id = $('fldId').value;
+    if (id) p.id = id;
+    try {
+      Store.upsert(p); closeForm(); applyFilters();
+      toast((id ? '项目已更新' : '项目已登记保存') + (hasCoord ? '' : '（未选坐标，暂不在地图显示）'));
+    } catch (e) {
+      toast('保存失败：本地存储空间可能已满，请减少照片数量或压缩图片');
+    }
+  }
+
+  function editProject(id) { const p = Store.get(id); if (p) { closeDetail(); openForm(p); } }
+  function deleteProject(id) {
+    const p = Store.get(id); if (!p) return;
+    if (!confirm(`确定删除项目「${p.name}」吗？此操作不可恢复。`)) return;
+    Store.remove(id);
+    if (state.current && state.current.id === id) closeDetail();
+    applyFilters(); toast('项目已删除');
+  }
+
+  /* ---------- 导出 CSV（v2 全字段） ---------- */
+  const CSV_COLS = [
+    ['name','项目名称'],['code','项目编号'],['locationDesc','项目位置'],['projType','工程类型'],['projStatus','项目状态'],
+    ['x','X坐标(北向,m)'],['y','Y坐标(东向,m)'],['zone','带号'],['cm','中央子午线(°)'],['coordSys','坐标系'],
+    ['lat','纬度'],['lng','经度'],
+    ['level','设计等级'],['depth','开挖深度(m)'],['contractAmount','合同额(万元)'],['support','支护形式'],['supportExtra','支护形式补充'],
+    ['waterstop','止水形式'],['waterstopExtra','止水形式补充'],
+    ['accepted','是否验收'],['backfilled','是否回填'],['designDate','设计日期'],['designer','设计人'],
+    ['owner','建设单位'],['ownerContact','建设单位联系人及联系方式'],['designUnit','设计单位'],
+    ['contractor','施工单位'],['contractorContact','施工单位联系人及联系方式'],['review','评审进度'],
+    ['registrant','登记人'],['remark','备注']
+  ];
+  function csvCell(v) {
+    v = String(v == null ? '' : v);
+    return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+  }
+  function exportCSV(list, filename) {
+    if (!list.length) { toast('当前没有可导出的项目'); return; }
+    const header = CSV_COLS.map(c => c[1]).concat(['施工照片链接','登记时间','更新时间']);
+    const rows = list.map(p => CSV_COLS.map(c => csvCell(p[c[0]])).concat([
+      csvCell((p.photos||[]).join(' ; ')), csvCell(p.createdAt||''), csvCell(p.updatedAt||'')
+    ]));
+    const csv = '\uFEFF' + [header.map(csvCell).join(',')].concat(rows.map(r => r.join(','))).join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = filename; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`已导出 ${list.length} 条项目`);
+  }
+
+  /* ---------- 智能批量导入 ----------
+   * 支持：
+   *  ① 《2022岩土设计处项目统计表》原表粘贴（自动识别列名、跳过标题行与季度分组行）
+   *  ② 登记表 v2 模板粘贴
+   *  ③ 任意顺序，只要表头行能对上列名
+   */
+  // 列名关键词 -> 内部字段（顺序即优先级：更具体的模式在前，避免"评审进度/日期/评审地点"被"地点/日期"抢走）
+  const COL_ALIAS = [
+    [/^(序号|no\.?)$/i, '__seq'],
+    [/项目名称|工程名称|项目名/, 'name'],
+    [/项目编号|设计编号|^编号$/, 'code'],
+    [/建设单位联系人|建设.*联系人|建设.*联系方式/, 'ownerContact'],
+    [/施工单位联系人|施工.*联系人|施工.*联系方式/, 'contractorContact'],
+    [/设计单位|出图单位/, 'designUnit'],
+    [/设计人|设计负责/, 'designer'],
+    [/评审/, 'review'],
+    [/支护形式补充|支护补充/, 'supportExtra'],
+    [/支护/, 'support'],
+    [/止水形式补充|止水补充/, 'waterstopExtra'],
+    [/止水/, 'waterstop'],
+    [/是否验收|验收/, 'accepted'],
+    [/是否回填|回填/, 'backfilled'],
+    [/设计等级|等级/, 'level'],
+    [/开挖深度|深度/, 'depth'],
+    [/合同额|合同金额|合同价|金额|造价/, 'contractAmount'],
+    [/工程类型|项目类型/, 'projType'],
+    [/项目状态/, 'projStatus'],
+    [/登记日期|设计日期|设计时间|设计年份/, 'designDate'],
+    [/项目位置|位置描述|地点|地址/, 'locationDesc'],
+    [/施工照片|照片|图片/, 'photos'],
+    [/建设单位|建设/, 'owner'],
+    [/施工单位|施工/, 'contractor'],
+    [/带号/, 'zone'],
+    [/中央子午线|子午线/, 'cm'],
+    [/坐标系/, 'coordSys'],
+    [/^纬度|^lat/i, 'lat'],
+    [/^经度|^lng|^lon/i, 'lng'],
+    [/^x坐标|^横坐标|^北向|^x[\s(（*]/i, 'x'],
+    [/^y坐标|^纵坐标|^东向|^y[\s(（*]/i, 'y'],
+    [/施工照片|照片|图片/, 'photos'],
+    [/登记人/, 'registrant'],
+    [/备注|说明/, 'remark']
+  ];
+
+  function mapHeaderToField(headerText) {
+    const h = String(headerText || '').trim();
+    for (const [re, field] of COL_ALIAS) {
+      if (re.test(h)) return field;
+    }
+    return null;
+  }
+
+  // 季度分组行 / 标题行 / 脚注识别
+  function isSkipRow(cells) {
+    const first = String(cells[0] || '').trim();
+    const nonEmpty = cells.filter(c => String(c).trim()).length;
+    if (nonEmpty === 0) return true;
+    if (/^[一二三四]季度$/.test(first) && nonEmpty <= 1) return true;
+    if (/岩土设计.*统计表|项目登记表/.test(first) && nonEmpty <= 2) return true;
+    if (/^封转|^合计|^小计/.test(first) && nonEmpty <= 2) return true;
+    return false;
+  }
+
+  // 登记日期 "1.5" -> "2022-01-05"（按上下文年份）
+  function normalizeDate(raw, fallbackYear) {
+    let v = String(raw || '').trim();
+    if (!v) return '';
+    // 8 位紧凑 20220412
+    if (/^\d{8}$/.test(v)) return `${v.slice(0,4)}-${v.slice(4,6)}-${v.slice(6,8)}`;
+    // 年.月.日 或 年-月-日
+    let m = v.match(/(\d{4})[.\-\/](\d{1,2})[.\-\/](\d{1,2})/);
+    if (m) return `${m[1]}-${String(m[2]).padStart(2,'0')}-${String(m[3]).padStart(2,'0')}`;
+    // 年-月
+    m = v.match(/(\d{4})[.\-\/](\d{1,2})$/);
+    if (m) return `${m[1]}-${String(m[2]).padStart(2,'0')}`;
+    // 纯年份
+    if (/^\d{4}$/.test(v)) return v;
+    // 月.日（原表 1.5、7.02）—— 需要补年份
+    m = v.match(/^(\d{1,2})\.(\d{1,2})$/);
+    if (m && fallbackYear) return `${fallbackYear}-${String(+m[1]).padStart(2,'0')}-${String(+m[2]).padStart(2,'0')}`;
+    return v; // 保留原样
+  }
+
+  // 从整段文本推断年份（优先取项目编号 S2022-xxx 里的年份）
+  function inferYear(code, text) {
+    const m = String(code||'').match(/(\d{4})/) || String(text||'').match(/(20\d{2})/);
+    return m ? m[1] : '2022';
+  }
+
+  function parseImport(text) {
+    const lines = text.replace(/\r/g, '').split('\n').filter(l => l.trim());
+    if (!lines.length) return [];
+    const sep = lines[0].indexOf('\t') >= 0 ? '\t' : ',';
+    const rows = lines.map(line => line.split(sep).map(s => s.trim().replace(/^"|"$/g, '')));
+
+    // 找表头行：含"名称/编号/工程"等关键词的行
+    let headerIdx = -1;
+    for (let i = 0; i < Math.min(rows.length, 8); i++) {
+      const joined = rows[i].join('|');
+      if (/项目名称|工程名称|设计编号|项目编号/.test(joined) && rows[i].length >= 3) { headerIdx = i; break; }
+    }
+
+    let fieldOrder = [];
+    if (headerIdx >= 0) {
+      fieldOrder = rows[headerIdx].map(mapHeaderToField);
+    } else {
+      // 无表头：按 v2 模板固定列序
+      fieldOrder = ['__seq','name','code','locationDesc','projType','projStatus','x','y','zone','cm','coordSys','lat','lng','level','depth','contractAmount','support','supportExtra','waterstop','waterstopExtra','accepted','backfilled','designDate','designer','owner','ownerContact','designUnit','contractor','contractorContact','review','photos','remark'];
+    }
+
+    const dataRows = rows.slice(headerIdx >= 0 ? headerIdx + 1 : 0).filter(r => !isSkipRow(r));
+
+    return dataRows.map(cells => {
+      const p = {};
+      fieldOrder.forEach((f, i) => {
+        if (!f || f === '__seq') return;
+        const val = cells[i] != null ? String(cells[i]).trim() : '';
+        if (f === 'photos') {
+          p.photos = val ? val.split(/[;；]/).map(s => s.trim()).filter(Boolean) : [];
+        } else {
+          p[f] = val;
+        }
+      });
+      if (!p.photos) p.photos = [];
+      // 数值化
+      ['lat','lng','x','y','depth','contractAmount'].forEach(k => {
+        if (p[k] !== undefined && p[k] !== '') { const n = +p[k]; if (isFinite(n)) p[k] = n; }
+      });
+      // 日期归一化
+      const fy = inferYear(p.code, p.designDate);
+      p.designDate = normalizeDate(p.designDate, fy);
+      // 坐标缺失时，若只有位置文本，经纬度留空（网页打点跳过）
+      if (!p.lat) p.lat = ''; if (!p.lng) p.lng = '';
+      p.registrant = p.registrant || '批量导入';
+      return p;
+    }).filter(p => p.name);
+  }
+
+  function showImportPreview() {
+    const text = $('importText').value;
+    parsedImport = parseImport(text);
+    if (!parsedImport.length) { $('importPreview').textContent = '未解析到有效数据，请检查粘贴内容。'; return; }
+    const valid = parsedImport.filter(p => p.lat !== '' && p.lng !== '');
+    const withDesigner = parsedImport.filter(p => p.designer).length;
+    $('importPreview').innerHTML =
+      `解析到 <b>${parsedImport.length}</b> 行，其中 <b>${valid.length}</b> 行含经纬度（可地图定位），<b>${withDesigner}</b> 行含设计人。<br>前 3 条：` +
+      parsedImport.slice(0,3).map(p => `<div>· ${esc(p.name)} | 编号 ${esc(p.code||'-')} | 设计人 ${esc(p.designer||'-')} | 坐标 ${p.lat||'-'},${p.lng||'-'}</div>`).join('');
+  }
+
+  /* ---------- Excel 双向同步 ----------
+   * 表格 → 平台：读 xlsx，按项目编号智能合并 / 全量替换
+   * 平台 → 表格：导出 xlsx（原表列 + 扩展列）
+   */
+  // 原表基础列：导出时严格按此顺序，保证与原表一致
+  const EXPORT_BASE_COLS = [
+    ['code','设计编号'], ['name','工程名称'], ['designDate','登记日期'], ['designer','设计人'],
+    ['review','评审进度·日期·评审地点'], ['level','设计等级'], ['locationDesc','项目位置'],
+    ['owner','建设单位'], ['ownerContact','建设单位联系人及联系方式'],
+    ['contractor','施工单位'], ['contractorContact','施工单位联系人及联系方式'], ['remark','备注']
+  ];
+  const EXPORT_TECH_COLS = [
+    ['contractAmount','合同额(万元)'], ['projType','工程类型'], ['projStatus','项目状态'],
+    ['depth','开挖深度(m)'], ['support','支护形式'], ['supportExtra','支护形式补充'],
+    ['waterstop','止水形式'], ['waterstopExtra','止水形式补充'],
+    ['accepted','是否验收'], ['backfilled','是否回填'], ['designUnit','设计单位'],
+    ['lat','纬度'], ['lng','经度'], ['x','X坐标(北向)'], ['y','Y坐标(东向)'],
+    ['zone','带号'], ['cm','中央子午线'], ['coordSys','坐标系'], ['photos','施工照片链接']
+  ];
+
+  function syncParseXlsx(arrayBuffer) {
+    const wb = XLSX.read(arrayBuffer, { type: 'array' });
+
+    // 遍历所有工作表找表头行：真实模板第一个 sheet 是"填写说明"（说明长句里也含"项目名称"字样，需排除），
+    // 真正表头在"项目登记表"。表头行特征：多个短列名单元格，且能映射出 ≥3 个已知字段。
+    let aoa = null, headerIdx = -1, usedSheet = '';
+    const knownCols = /^(序号|.*项目名称.*|.*工程名称.*|.*项目编号.*|.*设计编号.*|.*编号$|.*位置.*|.*坐标.*|.*纬度.*|.*经度.*|.*子午线.*|带号|坐标系|.*等级.*|.*深度.*|.*支护.*|.*止水.*|.*验收.*|.*回填.*|.*日期.*|.*设计人.*|.*合同额.*|.*建设单位.*|.*施工单位.*|.*备注.*)$/;
+    for (const sn of wb.SheetNames) {
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, defval: '', raw: false });
+      for (let i = 0; i < Math.min(rows.length, 12); i++) {
+        const cells = (rows[i] || []).map(c => String(c == null ? '' : c).replace(/\s+/g, ''));
+        const nameHit = cells.some(c => /^(项目|工程)?(名称|编号)$|设计编号|工程名称|项目名称\*?$/.test(c));
+        const mapped = cells.filter(c => c && mapHeaderToField(c)).length;
+        const shortCells = cells.filter(c => /设计编号|工程名称|项目编号|项目名称/.test(c) && c.length <= 12).length;
+        // 表头行：命中"名称/编号"短列名，且整行能映射出≥3个字段（说明长句只有1处命中且映射少）
+        if (nameHit && mapped >= 3 && shortCells >= 1) {
+          aoa = rows; headerIdx = i; usedSheet = sn; break;
+        }
+      }
+      if (headerIdx >= 0) break;
+    }
+    if (headerIdx < 0) return { projects: [], skipped: 0, err: '未找到表头行（需含"设计编号/工程名称"等列）' };
+
+    const header = aoa[headerIdx].map(h => String(h).replace(/\s+/g, ''));
+    const fieldOrder = header.map(mapHeaderToField);
+    const dataRows = aoa.slice(headerIdx + 1).filter(r => !isSkipRow(r));
+    const fyDefault = inferYear('', aoa[0].join(' '));
+
+    let converted = 0; // 由 XY 坐标自动反算经纬度的条数
+    const projects = dataRows.map(cells => {
+      const p = {};
+      fieldOrder.forEach((f, i) => {
+        if (!f || f === '__seq') return;
+        const val = cells[i] != null ? String(cells[i]).trim() : '';
+        if (f === 'photos') p.photos = val ? val.split(/[;；]/).map(s=>s.trim()).filter(Boolean) : [];
+        else p[f] = val;
+      });
+      if (!p.photos) p.photos = [];
+      ['lat','lng','x','y','depth','contractAmount'].forEach(k => {
+        if (p[k] !== undefined && p[k] !== '') { const n = +p[k]; if (isFinite(n)) p[k] = n; }
+      });
+
+      // 大地2000 平面坐标(XY) + 中央子午线/带号 -> 自动反算经纬度（用于地图打点）
+      // 优先用表格已有的经纬度；经纬度为空但有 XY 时自动转换
+      if ((!p.lat || !p.lng) && isFinite(p.x) && isFinite(p.y) && p.x && p.y && typeof Gauss !== 'undefined') {
+        let mode = null, val = null;
+        if (isFinite(p.cm) && p.cm > 0) { mode = 'cm'; val = p.cm; }
+        else if (isFinite(p.zone) && p.zone > 0) { mode = 'zone3'; val = p.zone; }
+        if (mode) {
+          const g = Gauss.gridToLatLon(p.x, p.y, mode, val);
+          if (!g.error && isFinite(g.lat) && isFinite(g.lon)) {
+            p.lat = g.lat; p.lng = g.lon; converted++;
+          }
+        }
+      }
+
+      const year = inferYear(p.code, p.designDate || fyDefault);
+      p.designDate = normalizeDate(p.designDate, year);
+      if (!p.lat) p.lat = ''; if (!p.lng) p.lng = '';
+      return p;
+    }).filter(p => p.name || p.code);
+
+    return { projects, skipped: aoa.length - headerIdx - 1 - projects.length, usedSheet, converted };
+  }
+
+  function syncImportToPlatform(mode) {
+    const f = $('syncInFile').files[0];
+    const box = $('syncInResult');
+    if (!f) { box.innerHTML = '<span style="color:var(--red)">请先选择 Excel 文件</span>'; return; }
+    if (mode === 'merge' && !confirm('智能合并：按项目编号更新已有项目、保留坐标照片，并新增表格里的新项目。\n\n确定继续吗？')) return;
+    if (mode === 'replace' && !confirm('⚠ 全量替换：平台现有数据将被表格内容完全覆盖（坐标/照片会丢失）。\n\n确定继续吗？')) return;
+
+    const reader = new FileReader();
+    reader.onload = ev => {
+      try {
+        const res = syncParseXlsx(ev.target.result);
+        if (res.err || !res.projects.length) {
+          box.innerHTML = `<span style="color:var(--red)">${esc(res.err || '未解析到有效项目')}</span>`; return;
+        }
+        const convTip = res.converted ? `，其中 ${res.converted} 条由 XY 坐标自动转换为经纬度` : '';
+        if (mode === 'replace') {
+          Store.replaceAll(res.projects);
+          box.innerHTML = `<span style="color:var(--green)">✓ 已全量替换为 ${res.projects.length} 条项目${convTip}</span>`;
+        } else {
+          // 智能合并：按 code（无 code 用 name）匹配
+          const all = Store.all();
+          const idxByKey = new Map();
+          all.forEach((p, i) => {
+            const k = p.code || ('__name__' + p.name);
+            idxByKey.set(k, i);
+          });
+          let updated = 0, added = 0;
+          res.projects.forEach(np => {
+            const k = np.code || ('__name__' + np.name);
+            if (idxByKey.has(k)) {
+              const i = idxByKey.get(k);
+              const old = all[i];
+              // 合并：表格里非空的字段覆盖；平台独有字段（坐标/照片/技术项）在表格为空时保留
+              Object.keys(np).forEach(f => {
+                const nv = np[f];
+                const empty = nv === '' || nv == null || (Array.isArray(nv) && nv.length === 0);
+                if (!empty) old[f] = nv;
+              });
+              old.updatedAt = new Date().toISOString();
+              updated++;
+            } else {
+              np.id = np.id || ('P' + Date.now() + Math.random().toString(36).slice(2, 8));
+              np.createdAt = np.createdAt || new Date().toISOString();
+              np.updatedAt = np.createdAt;
+              all.push(np);
+              idxByKey.set(k, all.length - 1);
+              added++;
+            }
+          });
+          Store.replaceAll(all);
+          box.innerHTML = `<span style="color:var(--green)">✓ 合并完成：更新 ${updated} 条，新增 ${added} 条，共 ${all.length} 条${convTip}</span>`;
+        }
+        applyFilters();
+        toast('表格数据已同步到平台');
+      } catch (e) {
+        box.innerHTML = `<span style="color:var(--red)">导入失败：${esc(e.message||e)}</span>`;
+      }
+    };
+    reader.readAsArrayBuffer(f);
+  }
+
+  function syncExportToExcel() {
+    const withTech = $('syncIncludeTech').checked;
+    const list = Store.all();
+    if (!list.length) { $('syncOutResult').innerHTML = '<span style="color:var(--red)">平台暂无项目可导出</span>'; return; }
+    const defs = EXPORT_BASE_COLS.concat(withTech ? EXPORT_TECH_COLS : [['contractAmount','合同额(万元)']]);
+    const header = defs.map(d => d[1]);
+    const aoa = [header];
+    list.forEach(p => {
+      aoa.push(defs.map(([k]) => {
+        if (k === 'photos') return (p.photos||[]).join(' ; ');
+        const v = p[k];
+        return v == null ? '' : v;
+      }));
+    });
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    // 设置列宽
+    ws['!cols'] = header.map((h, i) => ({ wch: Math.max(10, Math.min(30, h.length + 4)) }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, '项目台账');
+    const fname = `岩土设计处项目台账_${today()}.xlsx`;
+    XLSX.writeFile(wb, fname);
+    $('syncOutResult').innerHTML = `<span style="color:var(--green)">✓ 已导出 ${list.length} 条项目（${fname}）</span><br><span style="font-size:11px;color:var(--muted)">下载后覆盖你的原表格即可。</span>`;
+    toast(`已导出 ${list.length} 条项目到 Excel`);
+  }
+
+  /* ---------- 图片放大 ---------- */
+  function zoom(src) { $('lightboxImg').src = src; $('lightbox').classList.add('show'); }
+
+  /* ---------- 坐标转换工具弹窗 ---------- */
+  function bindCoordTool() {
+    $('btnCoordTool').onclick = () => { $('coordMask').classList.add('show'); };
+    $('coordClose').onclick = () => $('coordMask').classList.remove('show');
+    $('coordClear').onclick = () => {
+      ['cX','cY','cZoneVal','cLat','cLon'].forEach(id => $(id).value = '');
+      $('cResult').textContent = '转换结果显示在这里';
+    };
+    $('coordDoReverse').onclick = () => {
+      const r = Gauss.gridToLatLon($('cX').value, $('cY').value, $('cMode').value, $('cZoneVal').value);
+      if (r.error) { $('cResult').innerHTML = '<span style="color:var(--red)">✕ ' + esc(r.error) + '</span>'; return; }
+      $('cLat').value = r.lat.toFixed(6); $('cLon').value = r.lon.toFixed(6);
+      const warn = (r.warnings || []).length ? '（' + r.warnings.join('；') + '）' : '';
+      $('cResult').innerHTML = `<span style="color:var(--green)">✓ 转换成功</span>　纬度 <b>${r.lat.toFixed(6)}</b>　经度 <b>${r.lon.toFixed(6)}</b>　<span style="color:var(--muted)">中央子午线 ${r.cm}°${warn}</span>`;
+    };
+    $('coordDoForward').onclick = () => {
+      const r = Gauss.latLonToGrid($('cLat').value, $('cLon').value, $('cMode').value, $('cZoneVal').value);
+      if (r.error) { $('cResult').innerHTML = '<span style="color:var(--red)">✕ ' + esc(r.error) + '</span>'; return; }
+      $('cX').value = r.x; $('cY').value = r.y;
+      $('cResult').innerHTML = `<span style="color:var(--green)">✓ 反算成功</span>　X <b>${r.x}</b>　Y <b>${r.y}</b>　<span style="color:var(--muted)">中央子午线 ${r.cm}°</span>`;
+    };
+  }
+
+  /* ---------- 列设置弹窗 ---------- */
+  let colDraft = [];
+  function openColPanel() {
+    colDraft = getVisibleCols().slice();
+    renderColList();
+    $('colMask').classList.add('show');
+  }
+  function renderColList() {
+    $('colList').innerHTML = TABLE_COLS.map((c, i) => {
+      const on = colDraft.includes(c.key);
+      const locked = c.key === 'name';
+      return `<label class="col-item${on?' on':''}" data-key="${c.key}">
+        <input type="checkbox" ${on?'checked':''} ${locked?'disabled':''}>
+        <span>${c.label}</span>
+        <span class="col-move">
+          <button type="button" data-dir="-1" data-i="${i}" title="上移">↑</button>
+          <button type="button" data-dir="1" data-i="${i}" title="下移">↓</button>
+        </span>
+      </label>`;
+    }).join('');
+    document.querySelectorAll('#colList .col-item input').forEach(cb => {
+      cb.onchange = () => {
+        const key = cb.closest('.col-item').dataset.key;
+        if (cb.checked) { if (!colDraft.includes(key)) colDraft.push(key); }
+        else colDraft = colDraft.filter(k => k !== key);
+        renderColList();
+      };
+    });
+    document.querySelectorAll('#colList .col-move button').forEach(b => {
+      b.onclick = e => {
+        e.preventDefault();
+        const i = +b.dataset.i, dir = +b.dataset.dir;
+        const j = i + dir;
+        if (j < 0 || j >= TABLE_COLS.length) return;
+        const tmp = TABLE_COLS[i]; TABLE_COLS[i] = TABLE_COLS[j]; TABLE_COLS[j] = tmp;
+        // 同步 colDraft 顺序依据新 TABLE_COLS
+        colDraft = TABLE_COLS.filter(c => colDraft.includes(c.key)).map(c => c.key);
+        renderColList();
+      };
+    });
+  }
+  function applyColSettings() {
+    if (!colDraft.includes('name')) colDraft.unshift('name');
+    saveVisibleCols(colDraft);
+    $('colMask').classList.remove('show');
+    renderTable();
+    toast('列设置已应用');
+  }
+
+  /* ---------- 可拖动分栏 ---------- */
+  function initSplitters() {
+    const LAYOUT_KEY = 'geotech_layout_v1';
+    let cfg = {};
+    try { cfg = JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}') || {}; } catch (e) { cfg = {}; }
+    const sidebar = $('sidebar');
+    const tablePanel = $('tablePanel');
+
+    // 应用已保存尺寸
+    if (cfg.sidebarW && cfg.sidebarW >= 200 && cfg.sidebarW <= 520) sidebar.style.width = cfg.sidebarW + 'px';
+    if (cfg.tableH && cfg.tableH >= 180 && cfg.tableH <= 640) tablePanel.style.height = cfg.tableH + 'px';
+
+    const persist = () => {
+      cfg.sidebarW = sidebar.offsetWidth;
+      cfg.tableH = tablePanel.offsetHeight;
+      localStorage.setItem(LAYOUT_KEY, JSON.stringify(cfg));
+      if (map) map.invalidateSize();
+    };
+
+    // 水平拖动：侧栏宽度
+    const sv = $('splitV');
+    sv.addEventListener('mousedown', e => {
+      e.preventDefault();
+      document.body.classList.add('resizing-x');
+      const startX = e.clientX, startW = sidebar.offsetWidth;
+      const onMove = ev => {
+        const w = Math.max(200, Math.min(520, startW + (ev.clientX - startX)));
+        sidebar.style.width = w + 'px';
+        if (map) map.invalidateSize();
+      };
+      const onUp = () => {
+        document.body.classList.remove('resizing-x');
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+        persist();
+      };
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    });
+
+    // 垂直拖动：地图/清单高度
+    const sh = $('splitH');
+    sh.addEventListener('mousedown', e => {
+      e.preventDefault();
+      document.body.classList.add('resizing-y');
+      const startY = e.clientY, startH = tablePanel.offsetHeight;
+      const onMove = ev => {
+        const h = Math.max(180, Math.min(640, startH - (ev.clientY - startY)));
+        tablePanel.style.height = h + 'px';
+        if (map) map.invalidateSize();
+      };
+      const onUp = () => {
+        document.body.classList.remove('resizing-y');
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+        persist();
+      };
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    });
+  }
+
+  /* ---------- 事件绑定 ---------- */
+  let parsedImport = null;
+  function bindEvents() {
+    // 归档服务连接状态徽章：实时显示同步结果，点击可重试
+    Store.setOnSyncStatus((s, msg) => {
+      const b = $('syncBadge');
+      if (!b) return;
+      const icon = { ok:'●', sending:'◌', connecting:'◌', offline:'○', error:'⚠', static:'●' }[s] || '●';
+      b.className = 'sync-badge sync-' + s;
+      b.textContent = icon + ' ' + msg;
+      b.title = s === 'static' ? '静态版：数据仅保存在你自己的浏览器本地，不同设备间不共享' :
+        (s === 'offline' || s === 'error') ? '照片/数据仅存本机浏览器。点击重试连接归档服务（需先启动 启动服务.bat）' : msg;
+    });
+    $('syncBadge').onclick = () => { toast(Store.SERVER_MODE ? '正在重试连接归档服务…' : '静态版：无需连接服务器，数据存本机浏览器'); };
+
+    $('btnAdd').onclick = () => openForm(null);
+    $('formClose').onclick = closeForm;
+    $('formCancel').onclick = closeForm;
+    $('formSave').onclick = saveForm;
+    $('modalMask').addEventListener('click', e => { if (e.target === $('modalMask')) closeForm(); });
+
+    // 表单内坐标转换
+    $('btnConvert').onclick = doConvertInForm;
+    $('btnReverse').onclick = doReverseInForm;
+    $('btnFormMapClear').onclick = clearFormPoint;
+
+    $('photoFile').onchange = e => { handlePhotoFiles(e.target.files); e.target.value = ''; };
+    $('fldPhotoUrl').onkeydown = e => {
+      if (e.key === 'Enter') { e.preventDefault(); const v = e.target.value.trim(); if (v) { addPhotoSrc(v); e.target.value = ''; } }
+    };
+
+    // 施工照片：直接拖拽图片文件到上传区
+    const pz = $('photosInput');
+    ['dragenter', 'dragover'].forEach(evt => pz.addEventListener(evt, e => {
+      e.preventDefault(); e.stopPropagation(); pz.classList.add('drag-over');
+    }));
+    ['dragleave', 'drop'].forEach(evt => pz.addEventListener(evt, e => {
+      e.preventDefault(); e.stopPropagation();
+      if (evt === 'dragleave' && pz.contains(e.relatedTarget)) return;
+      pz.classList.remove('drag-over');
+    }));
+    pz.addEventListener('drop', e => {
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (files && files.length) handlePhotoFiles(files);
+    });
+    // 防止浏览器在区域外拖放图片时直接打开图片
+    window.addEventListener('dragover', e => { if (e.dataTransfer && e.dataTransfer.types.indexOf('Files') >= 0) e.preventDefault(); });
+    window.addEventListener('drop', e => { if (e.dataTransfer && e.dataTransfer.types.indexOf('Files') >= 0) e.preventDefault(); });
+
+    $('drawerClose').onclick = closeDetail;
+    $('drawerMask').onclick = closeDetail;
+    $('dEdit').onclick = () => { if (state.current) editProject(state.current.id); };
+    $('dDelete').onclick = () => { if (state.current) deleteProject(state.current.id); };
+    $('dLocate').onclick = () => {
+      if (state.current) {
+        closeDetail();
+        map.flyTo([+state.current.lat, +state.current.lng], 15, { duration: 0.8 });
+      }
+    };
+
+    $('btnExport').onclick = () => exportCSV(state.tableShown || state.filtered, `岩土设计可视化平台_${today()}.csv`);
+    $('btnExport2').onclick = () => exportCSV(state.tableShown || state.filtered, `岩土设计可视化平台_${today()}.csv`);
+
+    // 表格同步
+    $('btnSync').onclick = () => {
+      $('syncInResult').textContent = ''; $('syncOutResult').textContent = '';
+      $('syncMask').classList.add('show');
+    };
+    $('syncCancel').onclick = $('syncClose').onclick = () => $('syncMask').classList.remove('show');
+    // 点击遮罩空白处关闭（点击弹窗内部不关闭）
+    $('syncMask').addEventListener('click', e => { if (e.target === $('syncMask')) $('syncMask').classList.remove('show'); });
+    $('syncDoExport').onclick = syncExportToExcel;
+    $('syncDoImport').onclick = () => {
+      const mode = document.querySelector('input[name="syncMode"]:checked').value;
+      syncImportToPlatform(mode);
+    };
+
+    // 列设置
+    $('btnColumns').onclick = openColPanel;
+    $('colClose').onclick = $('colCancel').onclick = () => $('colMask').classList.remove('show');
+    $('colSave').onclick = applyColSettings;
+    $('colReset').onclick = () => { colDraft = DEFAULT_VISIBLE.slice(); renderColList(); };
+    $('btnClearColFilter').onclick = () => {
+      state.colFilters = {}; saveColFilters(state.colFilters);
+      syncColFilterInputs(); renderTableBody(); $('statShown').textContent = state.tableShown.length;
+      toast('已清除列筛选');
+    };
+
+    // 地图设置
+    $('btnMapSetting').onclick = () => { $('tdtToken').value = Store.getToken(); $('settingMask').classList.add('show'); };
+    $('settingClose').onclick = $('settingCancel').onclick = () => $('settingMask').classList.remove('show');
+    $('settingSave').onclick = () => {
+      Store.setToken($('tdtToken').value);
+      $('settingMask').classList.remove('show');
+      setBaseLayer(Store.getToken() ? (state.base === 'osm' ? 'tdt_img' : state.base) : 'osm');
+      toast(Store.getToken() ? '地图密钥已保存并应用' : '已清除密钥，使用演示底图');
+    };
+
+    // 底图切换
+    $('baseSeg').onclick = e => {
+      const b = e.target.dataset.base; if (!b) return;
+      if ((b === 'tdt_img' || b === 'tdt_vec') && !Store.getToken()) {
+        $('tdtToken').value = ''; $('settingMask').classList.add('show');
+        toast('请先填写天地图 tk 密钥'); return;
+      }
+      setBaseLayer(b);
+    };
+
+    // 批量导入
+    $('btnImport').onclick = () => { $('importText').value=''; $('importPreview').textContent=''; parsedImport=null; $('importMask').classList.add('show'); };
+    $('importClose').onclick = $('importCancel').onclick = () => $('importMask').classList.remove('show');
+    $('importParse').onclick = showImportPreview;
+    $('importConfirm').onclick = () => {
+      if (!parsedImport || !parsedImport.length) { toast('请先解析并确认数据'); return; }
+      const n = Store.addMany(parsedImport);
+      $('importMask').classList.remove('show'); applyFilters(); toast(`已导入 ${n} 个项目`);
+    };
+    // 上传 CSV 文件
+    $('importFile').onchange = e => {
+      const f = e.target.files[0]; if (!f) return;
+      const reader = new FileReader();
+      reader.onload = ev => { $('importText').value = ev.target.result; showImportPreview(); };
+      reader.readAsText(f, 'utf-8');
+      e.target.value = '';
+    };
+
+    $('lightbox').onclick = () => $('lightbox').classList.remove('show');
+
+    bindCoordTool();
+
+    // 暴露给行内 onclick
+    window.__openDetail = openDetail;
+    window.__editProject = editProject;
+    window.__deleteProject = deleteProject;
+    window.__locateRow = locateRow;
+    window.__rmPhoto = i => { state.formPhotos.splice(i,1); renderFormPhotos(); };
+    window.__zoom = zoom;
+    window.__addPhoto = addPhotoSrc; // 供自动化/调试直接注入照片
+    window.__map = map;              // 供自动化/调试读取地图状态
+  }
+
+  function today() { const d = new Date(); return `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}`; }
+
+  /* ---------- 启动 ---------- */
+  // 服务器模式：远程数据拉取完成后刷新地图与清单
+  Store.setOnRemoteLoad(() => { applyFilters(); });
+  initFilters();
+  initPickers();
+  initMap();
+  initFormMap();
+  initGeoSearch();
+  bindEvents();
+  initSplitters();
+  applyFilters();
+})();

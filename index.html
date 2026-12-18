@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>岩土设计可视化平台</title>
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+</head>
+<body>
+
+<!-- 顶部栏 -->
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">🏗</div>
+    <div>岩土设计可视化平台<small>GEOTECHNICAL DESIGN VISUALIZATION</small></div>
+  </div>
+  <div class="spacer"></div>
+  <div class="stat-chip">📁 项目总数 <b id="statTotal">0</b></div>
+  <div class="stat-chip">📍 当前显示 <b id="statShown">0</b></div>
+  <div class="sync-badge" id="syncBadge" title="点击重试连接归档服务">● 连接中…</div>
+  <button class="btn btn-ghost" id="btnMapSetting">⚙ 地图设置</button>
+  <button class="btn btn-ghost" id="btnCoordTool">🧭 坐标转换</button>
+  <button class="btn btn-ghost" id="btnSync">🔄 表格同步</button>
+  <button class="btn btn-ghost" id="btnImport">⬆ 批量导入</button>
+  <button class="btn btn-ghost" id="btnExport">⬇ 导出表格</button>
+  <button class="btn btn-primary" id="btnAdd">＋ 登记项目</button>
+</header>
+
+<div class="layout" id="layout">
+  <!-- 筛选侧栏 -->
+  <aside class="sidebar" id="sidebar">
+    <h3>🔎 条件筛选</h3>
+    <div class="sub">可组合多个条件，实时过滤地图与列表</div>
+
+    <div class="filter-group">
+      <label>关键词搜索</label>
+      <input class="field" id="fKeyword" placeholder="项目名称/编号/地址/单位/设计人">
+    </div>
+
+    <div class="filter-group">
+      <label>设计人</label>
+      <input class="field" id="fDesigner" placeholder="如：朱宗辉" list="designerList">
+      <datalist id="designerList"></datalist>
+    </div>
+
+    <div class="filter-group">
+      <label>建设单位</label>
+      <input class="field" id="fOwner" placeholder="如：皓凯" list="ownerList">
+      <datalist id="ownerList"></datalist>
+    </div>
+
+    <div class="filter-group">
+      <label>施工单位</label>
+      <input class="field" id="fContractor" placeholder="如：二十冶" list="contractorList">
+      <datalist id="contractorList"></datalist>
+    </div>
+
+    <div class="filter-group">
+      <label>支护形式</label>
+      <div class="chips" id="fSupport"></div>
+    </div>
+
+    <div class="filter-group">
+      <label>止水形式</label>
+      <div class="chips" id="fWaterstop"></div>
+    </div>
+
+    <div class="filter-group">
+      <label>设计等级</label>
+      <div class="chips" id="fLevel"></div>
+    </div>
+
+    <div class="filter-group">
+      <label>工程类型</label>
+      <div class="chips" id="fProjType"></div>
+    </div>
+
+    <div class="filter-group">
+      <label>项目状态</label>
+      <div class="chips" id="fProjStatus"></div>
+    </div>
+
+    <div class="filter-group">
+      <label>设计时间（年份）</label>
+      <div class="row-2">
+        <input class="field" id="fYearFrom" type="number" placeholder="起始年" min="1900" max="2100">
+        <input class="field" id="fYearTo" type="number" placeholder="结束年" min="1900" max="2100">
+      </div>
+    </div>
+
+    <div class="filter-group">
+      <label>项目名称年份 <span class="opt">自动识别名称中的年份</span></label>
+      <div class="chips" id="fNameYear"></div>
+    </div>
+
+    <div class="filter-group">
+      <label>验收状态</label>
+      <div class="chips" id="fAccepted"></div>
+    </div>
+
+    <div class="filter-group">
+      <label>回填状态</label>
+      <div class="chips" id="fBackfilled"></div>
+    </div>
+
+    <div class="filter-actions">
+      <button class="btn btn-light" id="btnReset">重置筛选</button>
+    </div>
+
+    <div class="side-note">
+      💡 点击地图标记或表格<b>项目名称</b>查看详情；<b>双击表格任意行</b>可在地图定位。拖动侧栏与地图之间的分隔条可调整宽度。
+    </div>
+  </aside>
+
+  <!-- 可拖动分隔条：侧栏 / 内容 -->
+  <div class="splitter splitter-v" id="splitV" title="拖动调整侧栏宽度"></div>
+
+  <!-- 内容区 -->
+  <main class="content">
+    <div class="map-toolbar">
+      <span class="title">🗺 项目位置分布</span>
+      <span class="count" id="mapCount"></span>
+      <span class="spacer"></span>
+      <span style="font-size:12px;color:var(--muted)">底图</span>
+      <div class="seg" id="baseSeg">
+        <button data-base="tdt_img" class="on">天地图影像</button>
+        <button data-base="tdt_vec">天地图矢量</button>
+        <button data-base="osm">演示底图</button>
+      </div>
+      <span class="spacer"></span>
+      <div class="geo-search">
+        <input id="geoInput" placeholder="搜索地区名，如：青岛市城阳区" autocomplete="off">
+        <button class="btn btn-primary btn-sm" id="geoBtn">🔍 定位</button>
+        <div class="geo-results" id="geoResults"></div>
+      </div>
+    </div>
+
+    <div class="map-wrap" id="mapWrap">
+      <div id="map"></div>
+      <div class="geo-area-info" id="geoAreaInfo"></div>
+      <div class="map-hint" id="mapHint"></div>
+      <div class="legend">
+        <div style="font-weight:700;margin-bottom:4px">图例（按验收状态）</div>
+        <div class="lg"><i class="dot" style="background:#1eaa6a"></i>已验收</div>
+        <div class="lg"><i class="dot" style="background:#e08b1e"></i>待定</div>
+        <div class="lg"><i class="dot" style="background:#d04343"></i>未验收</div>
+      </div>
+    </div>
+
+    <!-- 可拖动分隔条：地图 / 清单 -->
+    <div class="splitter splitter-h" id="splitH" title="拖动调整地图与清单高度"></div>
+
+    <section class="table-panel" id="tablePanel">
+      <div class="table-head">
+        <h3>📋 项目清单</h3>
+        <span class="count" id="tableCount"></span>
+        <span class="spacer"></span>
+        <button class="btn btn-light btn-sm" id="btnColumns">👁 列设置</button>
+        <button class="btn btn-light btn-sm" id="btnClearColFilter">清除列筛选</button>
+        <button class="btn btn-light btn-sm" id="btnExport2">导出当前结果</button>
+      </div>
+      <div class="col-filter-bar" id="colFilterBar"></div>
+      <div class="table-scroll">
+        <table class="data" id="dataTable">
+          <thead id="dataThead"></thead>
+          <tbody id="tbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- 详情抽屉 -->
+<div class="drawer-mask" id="drawerMask"></div>
+<aside class="drawer" id="drawer">
+  <div class="drawer-head">
+    <div>
+      <h2 id="dName">项目名称</h2>
+      <div class="meta" id="dMeta"></div>
+    </div>
+    <button class="drawer-close" id="drawerClose">×</button>
+  </div>
+  <div class="drawer-body" id="drawerBody"></div>
+  <div class="drawer-foot">
+    <button class="btn btn-primary" id="dEdit">✎ 编辑项目</button>
+    <button class="btn btn-light" id="dLocate">📍 地图定位</button>
+    <button class="btn btn-danger" id="dDelete">删除</button>
+  </div>
+</aside>
+
+<!-- 登记/编辑 模态框 -->
+<div class="modal-mask" id="modalMask">
+  <div class="modal">
+    <div class="modal-head">
+      <h2 id="formTitle">登记项目</h2>
+      <button class="x" id="formClose">×</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="fldId">
+      <div class="form-grid">
+        <div class="fg">
+          <label>项目名称 <span class="req">*</span></label>
+          <input class="field" id="fldName" placeholder="如：城阳人才公寓基坑支护设计">
+        </div>
+        <div class="fg">
+          <label>项目编号</label>
+          <input class="field" id="fldCode" placeholder="如：S2022-001">
+        </div>
+        <div class="fg full">
+          <label>项目位置</label>
+          <input class="field" id="fldLocationDesc" placeholder="如：青岛市城阳区">
+        </div>
+
+        <!-- 表单内嵌地图：拖动/点击选点定位置 -->
+        <div class="fg full form-map-box">
+          <label>📍 地图选点定位置 <span class="tip-inline">拖动地图、点击地图或拖动标记，自动填入经纬度</span></label>
+          <div id="formMap"></div>
+          <div class="form-map-bar">
+            <span id="formMapCoord">尚未选点</span>
+            <button type="button" class="btn btn-light btn-sm" id="btnFormMapClear">清除选点</button>
+          </div>
+          <small>可只填项目名称、不填坐标；未选点的项目仍可保存，只是不会显示在地图上。</small>
+        </div>
+
+        <!-- 坐标转换区 -->
+        <div class="fg full coord-box">
+          <label>🧭 大地2000（CGCS2000）平面坐标 → 经纬度</label>
+          <small>填入高斯投影坐标 X（北向/纵）、Y（东向/横，米），选好带号或中央子午线后点「一键转换」，自动填入经纬度。Y 带 500000 假东偏移或带带号前缀会自动识别。</small>
+          <div class="coord-grid">
+            <input class="field" id="fldX" type="number" step="any" placeholder="X 北向，如 3375476.854">
+            <input class="field" id="fldY" type="number" step="any" placeholder="Y 东向，如 528799.743">
+            <select class="field" id="fldZoneMode">
+              <option value="zone3">3度带</option>
+              <option value="zone6">6度带</option>
+              <option value="cm">中央子午线</option>
+            </select>
+            <input class="field" id="fldZoneVal" type="number" step="any" placeholder="带号/经度，如 38">
+            <button class="btn btn-green" id="btnConvert">一键转换</button>
+            <button class="btn btn-light" id="btnReverse">反向(经纬度→坐标)</button>
+          </div>
+          <div class="coord-result" id="coordResult">转换结果会显示在这里</div>
+        </div>
+
+        <div class="fg">
+          <label>纬度 <span class="opt">选填</span></label>
+          <input class="field" id="fldLat" type="number" step="any" placeholder="36.0671">
+        </div>
+        <div class="fg">
+          <label>经度 <span class="opt">选填</span></label>
+          <input class="field" id="fldLng" type="number" step="any" placeholder="120.3826">
+        </div>
+
+        <div class="fg">
+          <label>工程类型</label>
+          <select class="field" id="fldProjType">
+            <option value="">请选择</option>
+            <option>基坑</option><option>边坡</option><option>挡墙</option><option>其它</option>
+          </select>
+        </div>
+        <div class="fg">
+          <label>项目状态</label>
+          <select class="field" id="fldProjStatus">
+            <option value="">请选择</option>
+            <option>在建</option><option>已完成</option><option>投标</option><option>投标未中</option>
+            <option>挂靠</option><option>未实施</option><option>取消</option>
+          </select>
+        </div>
+
+        <div class="fg">
+          <label>设计等级</label>
+          <select class="field" id="fldLevel">
+            <option value="">请选择</option>
+            <option>一级</option><option>二级</option><option>三级</option><option>其它</option>
+          </select>
+        </div>
+        <div class="fg">
+          <label>开挖深度(m)</label>
+          <input class="field" id="fldDepth" type="number" step="any" placeholder="12.5">
+        </div>
+        <div class="fg">
+          <label>合同额（万元）</label>
+          <input class="field" id="fldContractAmount" type="number" step="any" placeholder="如：86.5">
+        </div>
+        <div class="fg full">
+          <label>支护形式 <span class="opt">可多选</span></label>
+          <div class="support-picker" id="supportPicker"></div>
+          <input type="hidden" id="fldSupport">
+        </div>
+        <div class="fg">
+          <label>支护形式补充</label>
+          <input class="field" id="fldSupportExtra" placeholder="组合形式/说明">
+        </div>
+        <div class="fg full">
+          <label>止水形式 <span class="opt">可多选</span></label>
+          <div class="support-picker" id="waterstopPicker"></div>
+          <input type="hidden" id="fldWaterstop">
+        </div>
+        <div class="fg">
+          <label>止水形式补充</label>
+          <input class="field" id="fldWaterstopExtra" placeholder="说明">
+        </div>
+        <div class="fg">
+          <label>是否验收</label>
+          <select class="field" id="fldAccepted">
+            <option value="">请选择</option><option>是</option><option>否</option><option>待定</option>
+          </select>
+        </div>
+        <div class="fg">
+          <label>是否回填</label>
+          <select class="field" id="fldBackfilled">
+            <option value="">请选择</option><option>是</option><option>否</option><option>待定</option>
+          </select>
+        </div>
+        <div class="fg">
+          <label>设计时间</label>
+          <input class="field" id="fldDesignDate" placeholder="如：2022-01-05">
+        </div>
+        <div class="fg">
+          <label>设计人</label>
+          <input class="field" id="fldDesigner" placeholder="如：朱宗辉 李昊">
+        </div>
+
+        <div class="fg">
+          <label>建设单位</label>
+          <input class="field" id="fldOwner">
+        </div>
+        <div class="fg">
+          <label>建设单位联系人及联系方式</label>
+          <input class="field" id="fldOwnerContact" placeholder="如：于普旭18678466228">
+        </div>
+        <div class="fg">
+          <label>设计单位</label>
+          <input class="field" id="fldDesignUnit" placeholder="如：本院岩土设计处">
+        </div>
+        <div class="fg">
+          <label>施工单位</label>
+          <input class="field" id="fldContractor">
+        </div>
+        <div class="fg">
+          <label>施工单位联系人及联系方式</label>
+          <input class="field" id="fldContractorContact" placeholder="如：侯忠伟">
+        </div>
+        <div class="fg">
+          <label>评审进度</label>
+          <input class="field" id="fldReview" placeholder="如：已评审/2022.5.26/海西">
+        </div>
+        <div class="fg">
+          <label>登记人</label>
+          <input class="field" id="fldRegistrant" placeholder="登记人姓名">
+        </div>
+
+        <div class="fg full">
+          <label>施工照片</label>
+          <small>可直接把桌面/文件夹里的图片<b>拖进下方区域</b>，或点击「＋」选择，图片会自动压缩存入本机；也可填写图片链接。</small>
+          <div class="photos-input" id="photosInput" title="把图片拖到这里即可添加"></div>
+          <input type="file" id="photoFile" accept="image/*" multiple style="display:none">
+          <input class="field" id="fldPhotoUrl" placeholder="粘贴图片链接后回车添加" style="margin-top:8px">
+        </div>
+        <div class="fg full">
+          <label>备注</label>
+          <textarea class="field" id="fldRemark" rows="2" placeholder="其它需要记录的信息"></textarea>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-light" id="formCancel">取消</button>
+      <button class="btn btn-primary" id="formSave">💾 保存项目</button>
+    </div>
+  </div>
+</div>
+
+<!-- 坐标转换工具 弹窗 -->
+<div class="modal-mask" id="coordMask">
+  <div class="dialog">
+    <div class="modal-head"><h2>🧭 大地2000 坐标转换工具</h2><button class="x" id="coordClose">×</button></div>
+    <div class="modal-body">
+      <div class="hint-box">
+        <b>大地2000（CGCS2000）高斯投影平面坐标 ⇄ 经纬度</b><br>
+        · 反算：填 X（北向）、Y（东向，米）→ 得到经纬度。<br>
+        · 正算：填纬度、经度 → 得到平面坐标。<br>
+        · Y 带 500000 假东偏移或带带号前缀（如 38528799）会自动识别剥离。<br>
+        · 带号：3度带中央子午线=带号×3；6度带中央子午线=带号×6−3。
+      </div>
+      <div class="form-grid" style="margin-top:14px">
+        <div class="fg">
+          <label>X（北向，米）</label>
+          <input class="field" id="cX" type="number" step="any" placeholder="3375476.854">
+        </div>
+        <div class="fg">
+          <label>Y（东向，米）</label>
+          <input class="field" id="cY" type="number" step="any" placeholder="528799.743">
+        </div>
+        <div class="fg">
+          <label>投影带</label>
+          <select class="field" id="cMode">
+            <option value="zone3">3度带</option>
+            <option value="zone6">6度带</option>
+            <option value="cm">直接指定中央子午线</option>
+          </select>
+        </div>
+        <div class="fg">
+          <label>带号 / 中央子午线(°)</label>
+          <input class="field" id="cZoneVal" type="number" step="any" placeholder="38 / 114">
+        </div>
+        <div class="fg">
+          <label>纬度（度）</label>
+          <input class="field" id="cLat" type="number" step="any" placeholder="30.5">
+        </div>
+        <div class="fg">
+          <label>经度（度）</label>
+          <input class="field" id="cLon" type="number" step="any" placeholder="114.3">
+        </div>
+      </div>
+      <div class="coord-result" id="cResult" style="margin-top:14px">转换结果显示在这里</div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-light" id="coordClear">清空</button>
+      <button class="btn btn-light" id="coordDoReverse">平面坐标 → 经纬度</button>
+      <button class="btn btn-green" id="coordDoForward">经纬度 → 平面坐标</button>
+    </div>
+  </div>
+</div>
+
+<!-- 地图设置 弹窗 -->
+<div class="modal-mask" id="settingMask">
+  <div class="dialog">
+    <div class="modal-head"><h2>⚙ 地图密钥设置</h2><button class="x" id="settingClose">×</button></div>
+    <div class="modal-body">
+      <div class="hint-box">
+        本系统底图使用 <b>天地图</b>，需要免费的浏览器端密钥（tk）。<br>
+        申请方式：访问 <a href="https://console.tianditu.gov.cn/api/key" target="_blank">天地图开放平台控制台</a> → 注册登录 → 创建应用 → 勾选「浏览器端」→ 复制生成的 <span class="code">tk</span>。<br>
+        填入下方即可切换到真实天地图；未填写时使用「演示底图」，功能不受影响。<br>
+        <b style="color:var(--orange)">密钥仅保存在你自己的浏览器本地，不会上传。</b>
+      </div>
+      <div class="fg" style="margin-top:14px">
+        <label>天地图 tk（浏览器端密钥）</label>
+        <input class="field" id="tdtToken" placeholder="粘贴你的 tk">
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-light" id="settingCancel">取消</button>
+      <button class="btn btn-primary" id="settingSave">保存并应用</button>
+    </div>
+  </div>
+</div>
+
+<!-- 表格同步 弹窗 -->
+<div class="modal-mask" id="syncMask">
+  <div class="dialog" style="width:640px">
+    <div class="modal-head"><h2>🔄 Excel 表格 ⇄ 平台 双向同步</h2><button class="x" id="syncClose">×</button></div>
+    <div class="modal-body">
+      <div class="hint-box">
+        <b>实现「表格 ↔ 平台」双向同步</b><br>
+        ① <b>表格 → 平台</b>：选择你的 Excel 文件（如《2022岩土设计处项目统计表》），系统按<b>项目编号</b>智能合并——表格里改过的字段会更新到平台，而坐标/照片/支护止水等平台独有字段会保留。<br>
+        ② <b>平台 → 表格</b>：把平台当前全部项目导出成 Excel（含合同额等新列），下载后覆盖原文件即可在表格里看到平台新增/修改的项目。<br>
+        <b style="color:var(--orange)">说明：</b>浏览器无法静默改写你磁盘上的原文件，导出后会下载一个新文件，需手动覆盖原表格；导入需手动选择文件。这是浏览器安全限制，非平台缺陷。
+      </div>
+      <div class="sync-cols">
+        <div class="sync-col">
+          <h4>① 表格 → 平台（导入更新）</h4>
+          <p class="muted">选择 Excel 文件，按项目编号合并更新平台数据</p>
+          <input type="file" id="syncInFile" accept=".xlsx,.xls" style="font-size:12px;max-width:100%">
+          <div class="sync-opt">
+            <label><input type="radio" name="syncMode" value="merge" checked> 智能合并（保留坐标/照片，只更新表格里有的字段）</label>
+            <label><input type="radio" name="syncMode" value="replace"> 全量替换（用表格内容完全覆盖平台数据）</label>
+          </div>
+          <button class="btn btn-green" id="syncDoImport" style="margin-top:10px">导入并更新平台</button>
+          <div class="sync-result" id="syncInResult"></div>
+        </div>
+        <div class="sync-col">
+          <h4>② 平台 → 表格（导出）</h4>
+          <p class="muted">导出平台全部项目，字段与原表一致并含合同额等新增列</p>
+          <label class="sync-opt" style="display:block;margin:10px 0">
+            <input type="checkbox" id="syncIncludeTech" checked> 包含技术扩展列（坐标/支护/止水/验收/合同额等）
+          </label>
+          <button class="btn btn-primary" id="syncDoExport">导出 Excel 文件</button>
+          <div class="sync-result" id="syncOutResult"></div>
+        </div>
+      </div>
+      <div class="hint-box" style="margin-top:14px">
+        💡 <b>首次使用建议：</b>先在「批量导入」里把《2022岩土设计处项目统计表》粘贴导入一次建立台账；之后日常在表格里改，用上面的「表格→平台」同步即可。表格列顺序需与原表一致（设计编号/工程名称/登记日期/设计人/评审进度/设计等级/项目位置/建设单位/建设单位联系人/施工单位/施工单位联系人/备注），也可再多列合同额。
+      </div>
+    </div>
+    <div class="modal-foot"><button class="btn btn-light" id="syncCancel">关闭</button></div>
+  </div>
+</div>
+
+<!-- 批量导入 弹窗 -->
+<div class="modal-mask" id="importMask">
+  <div class="dialog">
+    <div class="modal-head"><h2>⬆ 批量导入项目</h2><button class="x" id="importClose">×</button></div>
+    <div class="modal-body">
+      <div class="hint-box">
+        ① <b>直接粘贴《2022岩土设计处项目统计表》内容</b>（Excel 全选复制，Tab 分隔），系统自动识别列名、跳过季度分组行。<br>
+        ② 或粘贴登记表 v2 模板内容。<br>
+        ③ 也可上传 CSV 文件导入。<br>
+        自动识别列名：设计编号/工程名称/登记日期/设计人/评审进度/设计等级/项目位置/建设单位/施工单位/合同额/备注 等，坐标列可留空后续在网页补录。
+      </div>
+      <div class="fg" style="margin-top:14px">
+        <label>粘贴表格数据</label>
+        <textarea class="field" id="importText" rows="8" placeholder="在此粘贴从 Excel 复制的多行数据（含表头行更易识别）..."></textarea>
+      </div>
+      <div class="fg">
+        <label>或上传 CSV 文件</label>
+        <input type="file" id="importFile" accept=".csv,.txt" style="font-size:12px">
+      </div>
+      <div id="importPreview" style="margin-top:10px;font-size:12px;color:var(--muted)"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-light" id="importCancel">取消</button>
+      <button class="btn btn-light" id="importParse">预览解析</button>
+      <button class="btn btn-green" id="importConfirm">确认导入</button>
+    </div>
+  </div>
+</div>
+
+<!-- 列设置 弹窗 -->
+<div class="modal-mask" id="colMask">
+  <div class="dialog" style="width:560px">
+    <div class="modal-head"><h2>👁 项目清单列设置</h2><button class="x" id="colClose">×</button></div>
+    <div class="modal-body">
+      <div class="hint-box">勾选需要在清单中显示的列，拖动可调整顺序（列表顺序即显示顺序）。设置会自动保存。</div>
+      <div id="colList" class="col-list" style="margin-top:14px"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-light" id="colReset">恢复默认</button>
+      <button class="btn btn-light" id="colCancel">取消</button>
+      <button class="btn btn-primary" id="colSave">应用设置</button>
+    </div>
+  </div>
+</div>
+
+<!-- 图片放大 -->
+<div class="lightbox" id="lightbox"><img id="lightboxImg" src=""></div>
+<div class="toast" id="toast"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="vendor/xlsx.full.min.js"></script>
+<script src="js/gauss.js"></script>
+<script src="js/store.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
