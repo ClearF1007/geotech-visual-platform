@@ -1306,7 +1306,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
         <span class="accept-bar-tip">保存到项目文件夹「验收资料」</span>
       </div>`;
     } else {
-      html += `<div class="accept-hint">当前验收状态为「${esc(p.accepted || '未填')}」，设置为「是」后可在项目文件夹中生成「验收资料」并上传文件。</div>`;
+      html += `<div class="accept-hint">当前验收状态为「${esc(p.accepted || '未填')}」，设置为「是」后可上传验收资料；上传文件时才会在项目文件夹中创建「验收资料」文件夹。</div>`;
     }
     if (docs.length) {
       html += '<div class="accept-grid">' + docs.map((d, i) => {
