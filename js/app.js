@@ -216,6 +216,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     markerLayer = L.layerGroup().addTo(map);
     setBaseLayer(state.base);
     initFullMapControl();
+    initCoordReadout();
     // 悬停卡片贴近地图边缘时自动翻转，避免被裁切
     map.on('tooltipopen', e => {
       const tip = e.tooltip;
@@ -239,6 +240,46 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
         }
       });
     });
+  }
+
+  /* ---------- 地图右下角：鼠标所在位置经纬度读数 ---------- */
+  function initCoordReadout() {
+    const box = $('coordReadout'), elLng = $('coordLng'), elLat = $('coordLat');
+    if (!box || !elLng || !elLat) return;
+    const empty = () => { elLng.textContent = '--'; elLat.textContent = '--'; };
+    const render = ll => {
+      if (!ll || !isFinite(ll.lat) || !isFinite(ll.lng)) return;
+      elLng.textContent = ll.lng.toFixed(6);
+      elLat.textContent = ll.lat.toFixed(6);
+    };
+    // mousemove 高频触发，用 rAF 节流
+    let raf = 0, pending = null;
+    map.on('mousemove', e => {
+      pending = e.latlng;
+      if (raf) return;
+      raf = requestAnimationFrame(() => { raf = 0; render(pending); });
+    });
+    map.on('mouseout', empty);
+    // 触屏没有 mousemove：点按地图时也刷新读数
+    map.on('click', e => render(e.latlng));
+    // 点击读数复制「经度, 纬度」
+    box.addEventListener('click', () => {
+      const lng = elLng.textContent, lat = elLat.textContent;
+      if (!isFinite(+lng) || !isFinite(+lat)) return;
+      const txt = `${lng}, ${lat}`;
+      const done = () => toast('已复制坐标：' + txt);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(done).catch(() => fallbackCopy(txt, done));
+      } else fallbackCopy(txt, done);
+    });
+  }
+  function fallbackCopy(txt, done) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = txt; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta);
+      done();
+    } catch (e) { /* 忽略 */ }
   }
 
   /* ---------- 全图查看按钮： Leaflet 左上角缩放按钮下方 ---------- */
@@ -671,12 +712,19 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     return v.toLowerCase().indexOf(String(raw).toLowerCase()) >= 0;
   }
 
+  /* ---------- 表头渲染（含列宽拖动手柄） ---------- */
+  const COL_WIDTH_KEY = 'geotech_col_widths_v1';
+  let colWidths = (() => { try { return JSON.parse(localStorage.getItem(COL_WIDTH_KEY) || '{}') || {}; } catch (e) { return {}; } })();
+  function saveColWidths() { try { localStorage.setItem(COL_WIDTH_KEY, JSON.stringify(colWidths)); } catch (e) { /* 忽略 */ } }
+
   function renderTableHead() {
     const vis = getVisibleCols();
     const cols = vis.map(k => TABLE_COLS.find(c => c.key === k)).filter(Boolean);
     let h = '<tr>';
-    cols.forEach(c => { h += `<th data-key="${c.key}">${c.label}</th>`; });
-    h += `<th>${ACTION_COL.label}</th></tr>`;
+    cols.forEach(c => {
+      h += `<th data-key="${c.key}">${c.label}<span class="col-resizer" title="拖动调整列宽，双击恢复自适应"></span></th>`;
+    });
+    h += `<th data-key="__actions">${ACTION_COL.label}</th></tr>`;
     // 筛选行
     h += '<tr class="col-filter-row">';
     cols.forEach(c => {
@@ -685,6 +733,100 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     h += '<th></th></tr>';
     $('dataThead').innerHTML = h;
     bindColFilterInputs();
+    applyColWidths();
+    bindColResizers();
+  }
+
+  // 应用已保存的列宽（固定表格布局，宽度按像素还原）
+  function applyColWidths() {
+    const table = $('dataTable');
+    if (!table) return;
+    const ths = [...table.querySelectorAll('#dataThead tr:first-child th')];
+    const keys = ths.map(th => th.dataset.key || '__actions');
+    if (!keys.some(k => colWidths[k] > 0)) {
+      table.style.tableLayout = ''; table.style.width = '';
+      table.classList.remove('fixed-cols');
+      ths.forEach(th => { th.style.width = ''; });
+      return;
+    }
+    table.style.tableLayout = 'fixed';
+    table.classList.add('fixed-cols');
+    let total = 0;
+    ths.forEach(th => {
+      const k = th.dataset.key || '__actions';
+      const w = colWidths[k] > 0 ? colWidths[k] : 140;
+      th.style.width = w + 'px';
+      total += w;
+    });
+    table.style.width = total + 'px';
+  }
+
+  // 表头右侧手柄：按住左右拖动调整该列宽度；双击全部恢复自适应
+  function bindColResizers() {
+    const table = $('dataTable');
+    if (!table) return;
+    table.querySelectorAll('#dataThead tr:first-child th .col-resizer').forEach(handle => {
+      handle.addEventListener('dblclick', ev => {
+        ev.preventDefault(); ev.stopPropagation();
+        colWidths = {}; saveColWidths(); applyColWidths();
+        toast('已恢复列宽自适应');
+      });
+      handle.addEventListener('pointerdown', ev => {
+        if (ev.button != null && ev.button !== 0) return;
+        ev.preventDefault(); ev.stopPropagation();
+        const tableEl = $('dataTable');
+        const ths = [...tableEl.querySelectorAll('#dataThead tr:first-child th')];
+        // 首次拖动：把各列当前渲染宽度固化为像素，避免拖动时整表回流跳动
+        if (tableEl.style.tableLayout !== 'fixed') {
+          const rects = ths.map(th => th.getBoundingClientRect().width);
+          tableEl.style.tableLayout = 'fixed';
+          tableEl.classList.add('fixed-cols');
+          let total = 0;
+          ths.forEach((th, i) => {
+            const k = th.dataset.key || '__actions';
+            const w = Math.round(rects[i]);
+            th.style.width = w + 'px';
+            colWidths[k] = w;
+            total += w;
+          });
+          tableEl.style.width = total + 'px';
+        }
+        const th = handle.parentElement;
+        const key = th.dataset.key || '__actions';
+        const startX = ev.clientX;
+        let curW = th.getBoundingClientRect().width;
+        let totalW = ths.reduce((s, x) => s + x.getBoundingClientRect().width, 0);
+        handle.classList.add('dragging');
+        document.body.classList.add('col-resizing');
+        try { handle.setPointerCapture(ev.pointerId); } catch (e) { /* 忽略 */ }
+        const onMove = e => {
+          const dx = e.clientX - startX;
+          const w = Math.max(48, Math.round(curW + dx));
+          const delta = w - th.getBoundingClientRect().width;
+          if (!delta) return;
+          th.style.width = w + 'px';
+          totalW = Math.max(ths.length * 48, totalW + delta);
+          tableEl.style.width = totalW + 'px';
+        };
+        const onUp = () => {
+          handle.classList.remove('dragging');
+          document.body.classList.remove('col-resizing');
+          handle.removeEventListener('pointermove', onMove);
+          handle.removeEventListener('pointerup', onUp);
+          handle.removeEventListener('pointercancel', onUp);
+          // 保存全部列当前宽度，下次进入自动还原
+          ths.forEach(x => {
+            const k = x.dataset.key || '__actions';
+            const w = Math.round(x.getBoundingClientRect().width);
+            if (w > 0) colWidths[k] = w;
+          });
+          saveColWidths();
+        };
+        handle.addEventListener('pointermove', onMove);
+        handle.addEventListener('pointerup', onUp);
+        handle.addEventListener('pointercancel', onUp);
+      });
+    });
   }
 
   function colFilterInput(c) {
@@ -823,6 +965,9 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     html += item('施工单位', p.contractor) + item('施工单位联系人', p.contractorContact);
     if (p.review) html += item('评审进度', p.review, true);
     html += item('纬度', p.lat) + item('经度', p.lng);
+    if (p.locManual && p.lat !== '' && p.lng !== '' && isFinite(+p.lat) && isFinite(+p.lng)) {
+      html += item('位置来源', '手动校正（表格同步不覆盖）');
+    }
     if (p.x != null && p.x !== '') {
       html += item('X坐标(北向)', p.x) + item('Y坐标(东向)', p.y);
       html += item('带号/中央子午线', [p.zone, p.cm].filter(v => v !== '' && v != null).join(' / ')) + item('坐标系', p.coordSys);
@@ -1115,7 +1260,14 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
       photos: state.formPhotos.slice()
     };
     const id = $('fldId').value;
+    const old = id ? Store.get(id) : null;
     if (id) p.id = id;
+    // 位置来源标记：凡是在网页上改过/选过位置的都记为手动位置，
+    // 以后再次载入 xlsx 时不再被表格坐标或 XY 反算结果覆盖
+    const oldHasCoord = old && old.lat !== '' && old.lng !== '' && isFinite(+old.lat) && isFinite(+old.lng);
+    const coordChanged = !old || !oldHasCoord || +old.lat !== p.lat || +old.lng !== p.lng;
+    p.locManual = hasCoord ? (old && old.locManual && !coordChanged ? true : coordChanged) : !!(old && old.locManual);
+    if (old && old.createdAt) p.createdAt = old.createdAt;
     try {
       Store.upsert(p); closeForm(); applyFilters();
       toast((id ? '项目已更新' : '项目已登记保存') + (hasCoord ? '' : '（未选坐标，暂不在地图显示）'));
@@ -1332,7 +1484,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     ['zone','带号'], ['cm','中央子午线'], ['coordSys','坐标系'], ['photos','施工照片链接']
   ];
 
-  function syncParseXlsx(arrayBuffer) {
+  function syncParseXlsx(arrayBuffer, manualMap) {
     const wb = XLSX.read(arrayBuffer, { type: 'array' });
 
     // 遍历所有工作表找表头行：真实模板第一个 sheet 是"填写说明"（说明长句里也含"项目名称"字样，需排除），
@@ -1361,6 +1513,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     const fyDefault = inferYear('', aoa[0].join(' '));
 
     let converted = 0; // 由 XY 坐标自动反算经纬度的条数
+    let preserved = 0; // 手动调整过位置、本次保留原位置不被覆盖的条数
     const projects = dataRows.map(cells => {
       const p = {};
       fieldOrder.forEach((f, i) => {
@@ -1374,9 +1527,14 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
         if (p[k] !== undefined && p[k] !== '') { const n = +p[k]; if (isFinite(n)) p[k] = n; }
       });
 
-      // 大地2000 平面坐标(XY) + 中央子午线/带号 -> 自动反算经纬度（用于地图打点）
-      // 优先用表格已有的经纬度；经纬度为空但有 XY 时自动转换
-      if ((!p.lat || !p.lng) && isFinite(p.x) && isFinite(p.y) && p.x && p.y && typeof Gauss !== 'undefined') {
+      // 网页上手动改过位置的项目：沿用原经纬度，既不采用表格 lat/lng，也不按 XY 重新反算
+      const mkey = p.code || ('__name__' + p.name);
+      const manual = manualMap && manualMap.get(mkey);
+      if (manual && isFinite(manual.lat) && isFinite(manual.lng)) {
+        p.lat = manual.lat; p.lng = manual.lng; p.locManual = true; preserved++;
+      } else if ((!p.lat || !p.lng) && isFinite(p.x) && isFinite(p.y) && p.x && p.y && typeof Gauss !== 'undefined') {
+        // 大地2000 平面坐标(XY) + 中央子午线/带号 -> 自动反算经纬度（用于地图打点）
+        // 优先用表格已有的经纬度；经纬度为空但有 XY 时自动转换
         let mode = null, val = null;
         if (isFinite(p.cm) && p.cm > 0) { mode = 'cm'; val = p.cm; }
         else if (isFinite(p.zone) && p.zone > 0) { mode = 'zone3'; val = p.zone; }
@@ -1394,7 +1552,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
       return p;
     }).filter(p => p.name || p.code);
 
-    return { projects, skipped: aoa.length - headerIdx - 1 - projects.length, usedSheet, converted };
+    return { projects, skipped: aoa.length - headerIdx - 1 - projects.length, usedSheet, converted, preserved };
   }
 
   function syncImportToPlatform(mode) {
@@ -1407,11 +1565,19 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     const reader = new FileReader();
     reader.onload = ev => {
       try {
-        const res = syncParseXlsx(ev.target.result);
+        // 收集网页上手动画过位置的项目，载入 xlsx 时保留其位置
+        const manualMap = new Map();
+        Store.all().forEach(p => {
+          if (p.locManual && p.lat !== '' && p.lng !== '' && isFinite(+p.lat) && isFinite(+p.lng)) {
+            manualMap.set(p.code || ('__name__' + p.name), { lat: +p.lat, lng: +p.lng });
+          }
+        });
+        const res = syncParseXlsx(ev.target.result, manualMap);
         if (res.err || !res.projects.length) {
           box.innerHTML = `<span style="color:var(--red)">${esc(res.err || '未解析到有效项目')}</span>`; return;
         }
-        const convTip = res.converted ? `，其中 ${res.converted} 条由 XY 坐标自动转换为经纬度` : '';
+        const convTip = (res.converted ? `，其中 ${res.converted} 条由 XY 坐标自动转换为经纬度` : '') +
+          (res.preserved ? `，保留 ${res.preserved} 条手动调整过的位置` : '');
         if (mode === 'replace') {
           Store.replaceAll(res.projects);
           box.innerHTML = `<span style="color:var(--green)">✓ 已全量替换为 ${res.projects.length} 条项目${convTip}</span>`;
