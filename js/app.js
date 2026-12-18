@@ -1006,7 +1006,8 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     box.innerHTML = '';
     state.formPhotos.forEach((src, i) => {
       const d = document.createElement('div'); d.className = 'thumb';
-      d.innerHTML = `<img src="${esc(src)}"><button class="rm" onclick="window.__rmPhoto(${i})">×</button>`;
+      // 照片文件缺失时显示占位提示，避免破图图标
+      d.innerHTML = `<img src="${esc(src)}" onerror="this.style.display='none';var t=this.parentNode.querySelector('.photo-missing');if(!t){t=document.createElement('div');t.className='photo-missing';t.textContent='照片文件缺失';this.parentNode.insertBefore(t,this.nextSibling)}"><button class="rm" onclick="window.__rmPhoto(${i})">×</button>`;
       box.appendChild(d);
     });
     const add = document.createElement('div'); add.className = 'add-photo';
