@@ -12,7 +12,7 @@ function joinMulti(arr) { return (arr || []).join('、'); }
 
 // 后端 API 基址：通过本地服务器打开时同源可用，双击 file:// 时不可用（回退 localStorage）
 const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:') ? '' : null;
-window.__SERVER_MODE = false; // 由 store.js 探测后置位
+// window.__SERVER_MODE 由 store.js 依据协议探测后置位，此处不得覆盖
 
 (function () {
   'use strict';
