@@ -45,6 +45,7 @@ a{color:var(--blue);text-decoration:none}
   border-radius:20px;padding:6px 14px;font-size:12.5px;display:flex;align-items:center;gap:6px
 }
 .stat-chip b{font-size:16px}
+.stat-chip .stat-label{white-space:nowrap;flex-shrink:0}
 
 /* 归档服务连接状态徽章 */
 .sync-badge{
@@ -423,6 +424,151 @@ body.fullmap .splitter-v,
 body.fullmap .splitter-h,
 body.fullmap .table-panel{display:none!important}
 
+/* ===================== 移动端适配 ===================== */
+.top-actions{display:flex;align-items:center;gap:16px}
+.mobile-menu-btn,.mobile-tabs,.sidebar-close,.mobile-only{display:none}
 
-/* GitHub Pages 静态版徽章：蓝=仅本机存储 */
-.sync-badge.sync-static{background:rgba(60,140,220,.22);border-color:rgba(130,190,255,.5);color:#cfe6ff}
+@media (max-width:768px){
+  html,body{height:100%;overflow:hidden}
+  body{display:flex;flex-direction:column;height:100vh;height:100dvh}
+
+  /* 顶栏：紧凑单行 + 操作下拉 */
+  .topbar{
+    height:auto;min-height:54px;flex-shrink:0;padding:8px 12px;gap:8px;position:relative
+  }
+  .brand{font-size:14px;gap:8px;min-width:0}
+  .brand .logo{width:30px;height:30px;font-size:16px;flex-shrink:0}
+  .brand small{display:none}
+  .brand>div:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .topbar .spacer{flex:1;min-width:0}
+  .stat-chip{padding:4px 8px;font-size:11px;gap:3px;border-radius:14px}
+  .stat-chip b{font-size:13px}
+  .stat-chip + .stat-chip{display:none}
+  .stat-label{display:none}
+  .sync-badge{font-size:10px;padding:4px 7px;max-width:64px;overflow:hidden;text-overflow:ellipsis}
+  .mobile-menu-btn{
+    display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;
+    width:36px;height:34px;border:1px solid rgba(255,255,255,.3);border-radius:8px;
+    background:rgba(255,255,255,.12);color:#fff;font-size:17px
+  }
+  .mobile-menu-btn.on{background:rgba(255,255,255,.26)}
+  .top-actions{
+    display:none;position:absolute;top:calc(100% + 6px);right:10px;z-index:1100;
+    flex-direction:column;align-items:stretch;gap:6px;min-width:190px;
+    background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px;
+    box-shadow:0 12px 32px rgba(16,32,51,.25)
+  }
+  .top-actions.open{display:flex}
+  .top-actions .btn{
+    width:100%;justify-content:flex-start;padding:10px 12px;
+    color:var(--navy);background:#f5f8fc;border:1px solid var(--line)
+  }
+  .top-actions .btn-primary{background:var(--blue);color:#fff;border-color:var(--blue)}
+
+  /* 主体：底部三视图切换 */
+  .layout{flex:1;min-height:0;height:auto;display:flex;flex-direction:column}
+  .mobile-tabs{
+    display:flex;flex-shrink:0;height:calc(58px + env(safe-area-inset-bottom));
+    padding-bottom:env(safe-area-inset-bottom);background:#fff;border-top:1px solid var(--line);
+    box-shadow:0 -2px 12px rgba(22,50,79,.06);z-index:900
+  }
+  .mtab{
+    flex:1;border:none;background:none;color:#7c8ba0;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;gap:2px;font-size:11px;padding:4px 0
+  }
+  .mtab .mi{font-size:19px;line-height:1}
+  .mtab.on{color:var(--blue);font-weight:700}
+  .splitter{display:none!important}
+
+  /* 地图视图 */
+  body.mobile-view-map .sidebar,
+  body.mobile-view-map .table-panel{display:none!important}
+  body.mobile-view-map .content{display:flex;flex-direction:column;flex:1;min-height:0}
+  body.mobile-view-map .map-wrap{flex:1;min-height:0}
+
+  /* 清单视图 */
+  body.mobile-view-list .sidebar,
+  body.mobile-view-list .map-toolbar,
+  body.mobile-view-list .map-wrap{display:none!important}
+  body.mobile-view-list .content{display:flex;flex:1;min-height:0}
+  body.mobile-view-list .table-panel{flex:1;height:auto!important;min-height:0;border-top:none}
+
+  /* 筛选视图 */
+  body.mobile-view-filter .content{display:none!important}
+  body.mobile-view-filter .sidebar{
+    width:100%!important;flex:1;padding:16px 16px 30px;border-right:none;position:relative
+  }
+  .mobile-only{display:inline-flex}
+  .sidebar-close{
+    position:absolute;right:12px;top:12px;width:32px;height:32px;border:none;
+    background:#f0f4f9;border-radius:8px;color:#5b6b7f;font-size:19px;line-height:1
+  }
+  .sidebar h3{padding-right:40px}
+  .filter-actions{margin-top:8px}
+  .filter-actions .btn{flex:1;justify-content:center;padding:11px 8px}
+  .filter-group{margin-bottom:16px}
+  .chips{gap:7px}
+  .chip{padding:7px 12px;font-size:12px}
+  .field{padding:10px 12px;font-size:16px}
+
+  /* 地图工具栏：换行堆叠 */
+  .map-toolbar{
+    height:auto;min-height:44px;flex-wrap:wrap;gap:7px;padding:8px 12px;align-content:center
+  }
+  .map-toolbar .title{font-size:13px;white-space:nowrap}
+  .map-toolbar .spacer{display:none}
+  .map-toolbar .count{font-size:11px}
+  .map-toolbar>span[style]{display:none}
+  .seg{order:2;width:100%}
+  .seg button{flex:1;padding:7px 4px;font-size:12px}
+  .geo-search{order:3;width:100%}
+  .geo-search input{flex:1;width:auto;min-width:0;padding:8px 10px;font-size:16px}
+  .geo-results{width:100%;top:40px}
+  .map-hint{
+    left:8px;bottom:8px;max-width:calc(100% - 104px);font-size:10.5px;
+    padding:5px 8px;line-height:1.4
+  }
+  .legend{right:8px;bottom:8px;font-size:10px;padding:6px 8px;max-width:116px}
+  .legend>div:first-child{white-space:nowrap}
+  .legend .lg{margin:2px 0}
+  .geo-area-info{left:8px;top:8px;max-width:calc(100% - 16px);font-size:11px}
+
+  /* 清单视图 */
+  .table-head{height:auto;min-height:44px;flex-wrap:wrap;gap:6px;padding:8px 12px}
+  .table-head h3{font-size:13px}
+  .table-head .btn{padding:6px 9px;font-size:11.5px}
+  table.data{font-size:12px}
+  table.data th,table.data td{padding:9px 10px}
+  .col-filter-row th{top:0}
+
+  /* 详情抽屉全屏 */
+  .drawer{width:100%;max-width:100%}
+  .drawer-head{padding:16px 18px}
+  .drawer-body{padding:16px 18px}
+  .drawer-foot{padding:12px 18px;gap:8px}
+  .drawer-foot .btn{flex:1;justify-content:center;padding:11px 8px;font-size:12px}
+  .photo-grid img{height:110px}
+
+  /* 弹窗：窄屏单列 */
+  .modal-mask{padding:8px;align-items:flex-end}
+  .modal,.dialog{
+    width:100%;max-width:100%;max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px);
+    border-radius:14px 14px 10px 10px
+  }
+  .modal-head{padding:13px 16px}
+  .modal-head h2{font-size:16px}
+  .modal-body{padding:14px 16px}
+  .modal-foot{padding:12px 16px;flex-wrap:wrap;gap:8px}
+  .modal-foot .btn{flex:1;justify-content:center;padding:11px 10px}
+  .form-grid,.coord-grid,.sync-cols,.col-list{grid-template-columns:1fr!important;gap:12px}
+  .form-grid .fg.full{grid-column:auto}
+  .coord-box{padding:12px}
+  #formMap{height:180px}
+  .form-map-bar{flex-wrap:wrap;gap:8px}
+  .form-map-bar span{flex-basis:100%}
+  .thumb,.add-photo{width:70px;height:70px}
+  .info-grid{grid-template-columns:1fr!important}
+  .hint-box{font-size:12px;line-height:1.7;padding:11px 12px}
+  .lightbox{padding:12px}
+}
+

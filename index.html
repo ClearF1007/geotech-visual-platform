@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="css/style.css">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 </head>
-<body>
+<body class="mobile-view-map">
 
 <!-- 顶部栏 -->
 <header class="topbar">
@@ -16,20 +16,24 @@
     <div>岩土设计可视化平台<small>GEOTECHNICAL DESIGN VISUALIZATION</small></div>
   </div>
   <div class="spacer"></div>
-  <div class="stat-chip">📁 项目总数 <b id="statTotal">0</b></div>
-  <div class="stat-chip">📍 当前显示 <b id="statShown">0</b></div>
+  <div class="stat-chip">📁 <span class="stat-label">项目总数</span> <b id="statTotal">0</b></div>
+  <div class="stat-chip">📍 <span class="stat-label">当前显示</span> <b id="statShown">0</b></div>
   <div class="sync-badge" id="syncBadge" title="点击重试连接归档服务">● 连接中…</div>
-  <button class="btn btn-ghost" id="btnMapSetting">⚙ 地图设置</button>
-  <button class="btn btn-ghost" id="btnCoordTool">🧭 坐标转换</button>
-  <button class="btn btn-ghost" id="btnSync">🔄 表格同步</button>
-  <button class="btn btn-ghost" id="btnImport">⬆ 批量导入</button>
-  <button class="btn btn-ghost" id="btnExport">⬇ 导出表格</button>
-  <button class="btn btn-primary" id="btnAdd">＋ 登记项目</button>
+  <button class="mobile-menu-btn" id="btnMobileMenu" title="更多操作" aria-label="更多操作">☰</button>
+  <div class="top-actions" id="topActions">
+    <button class="btn btn-ghost" id="btnMapSetting">⚙ 地图设置</button>
+    <button class="btn btn-ghost" id="btnCoordTool">🧭 坐标转换</button>
+    <button class="btn btn-ghost" id="btnSync">🔄 表格同步</button>
+    <button class="btn btn-ghost" id="btnImport">⬆ 批量导入</button>
+    <button class="btn btn-ghost" id="btnExport">⬇ 导出表格</button>
+    <button class="btn btn-primary" id="btnAdd">＋ 登记项目</button>
+  </div>
 </header>
 
 <div class="layout" id="layout">
   <!-- 筛选侧栏 -->
   <aside class="sidebar" id="sidebar">
+    <button class="sidebar-close mobile-only" id="btnSidebarClose" aria-label="关闭筛选">×</button>
     <h3>🔎 条件筛选</h3>
     <div class="sub">可组合多个条件，实时过滤地图与列表</div>
 
@@ -106,6 +110,7 @@
 
     <div class="filter-actions">
       <button class="btn btn-light" id="btnReset">重置筛选</button>
+      <button class="btn btn-primary mobile-only" id="btnFilterDone">查看结果</button>
     </div>
 
     <div class="side-note">
@@ -170,6 +175,13 @@
     </section>
   </main>
 </div>
+
+<!-- 手机端底部视图切换 -->
+<nav class="mobile-tabs" id="mobileTabs">
+  <button class="mtab on" data-view="map"><span class="mi">🗺</span><span>地图</span></button>
+  <button class="mtab" data-view="list"><span class="mi">📋</span><span>清单</span></button>
+  <button class="mtab" data-view="filter"><span class="mi">🔎</span><span>筛选</span></button>
+</nav>
 
 <!-- 详情抽屉 -->
 <div class="drawer-mask" id="drawerMask"></div>

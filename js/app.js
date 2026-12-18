@@ -787,6 +787,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     const lat = +p.lat, lng = +p.lng;
     if (!isFinite(lat) || !isFinite(lng)) { toast('该项目未录入经纬度，无法定位（可在编辑中转换坐标）'); return; }
     closeDetail();
+    if (window.__geotechSetMobileView) window.__geotechSetMobileView('map');
     map.flyTo([lat, lng], 16, { duration: 0.8 });
     // 找到对应 marker 并打开弹窗
     const target = state.filtered.find(x => x.id === id);
@@ -1606,6 +1607,47 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     });
   }
 
+  /* ---------- 手机端：地图 / 清单 / 筛选 三视图 ---------- */
+  function initMobileUI() {
+    const tabs = $('mobileTabs');
+    if (!tabs) return;
+    const menuBtn = $('btnMobileMenu');
+    const actions = $('topActions');
+
+    const setView = view => {
+      document.body.classList.remove('mobile-view-map', 'mobile-view-list', 'mobile-view-filter');
+      document.body.classList.add('mobile-view-' + view);
+      tabs.querySelectorAll('.mtab').forEach(b => b.classList.toggle('on', b.dataset.view === view));
+      actions.classList.remove('open');
+      menuBtn.classList.remove('on');
+      if (view === 'map' && map) {
+        map.invalidateSize();
+        setTimeout(() => map.invalidateSize(), 80);
+      }
+    };
+
+    tabs.addEventListener('click', e => {
+      const b = e.target.closest('.mtab');
+      if (b) setView(b.dataset.view);
+    });
+
+    menuBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      const open = actions.classList.toggle('open');
+      menuBtn.classList.toggle('on', open);
+    });
+    document.addEventListener('click', e => {
+      if (e.target.closest('.top-actions .btn') || (!actions.contains(e.target) && e.target !== menuBtn)) {
+        actions.classList.remove('open');
+        menuBtn.classList.remove('on');
+      }
+    });
+
+    $('btnSidebarClose').addEventListener('click', () => setView('map'));
+    $('btnFilterDone').addEventListener('click', () => setView('map'));
+    window.__geotechSetMobileView = setView;
+  }
+
   /* ---------- 事件绑定 ---------- */
   let parsedImport = null;
   function bindEvents() {
@@ -1662,6 +1704,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     $('dLocate').onclick = () => {
       if (state.current) {
         closeDetail();
+        if (window.__geotechSetMobileView) window.__geotechSetMobileView('map');
         map.flyTo([+state.current.lat, +state.current.lng], 15, { duration: 0.8 });
       }
     };
@@ -1759,5 +1802,6 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
   initGeoSearch();
   bindEvents();
   initSplitters();
+  initMobileUI();
   applyFilters();
 })();
