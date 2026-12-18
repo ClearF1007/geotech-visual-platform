@@ -169,9 +169,81 @@ const Gauss = (function () {
     return { x: +r.x.toFixed(3), y: +r.y.toFixed(3), cm };
   }
 
+  /* ===== GCJ-02(火星坐标) ⇄ WGS84 互转 =====
+   * 背景：奥维/高德/腾讯显示的是 GCJ-02(加密偏移)，天地图是 CGCS2000≈WGS84。
+   * 两者在国内相差约 300~600 米，直接混用会导致"坐标对不上"。
+   * iana: 0=WGS84/CGCS2000(天地图/测绘/GPS), 1=GCJ-02(奥维/高德/腾讯), 2=BD-09(百度)
+   */
+  const GCJ_A = 6378245.0;                    // Krasovsky 椭球长半轴(GCJ-02 加密用)
+  const GCJ_EE = 0.00669342162296594323;      // Krasovsky 第一偏心率平方
+  function outOfChina(lon, lat) {
+    return (lon < 72.004 || lon > 137.8347) || (lat < 0.8293 || lat > 55.8271);
+  }
+  function _tLat(x, y) {
+    let r = -100 + 2*x + 3*y + 0.2*y*y + 0.1*x*y + 0.2*Math.sqrt(Math.abs(x));
+    r += (20*Math.sin(6*x*Math.PI) + 20*Math.sin(2*x*Math.PI)) * 2/3;
+    r += (20*Math.sin(y*Math.PI) + 40*Math.sin(y/3*Math.PI)) * 2/3;
+    r += (160*Math.sin(y/12*Math.PI) + 320*Math.sin(y*Math.PI/30)) * 2/3;
+    return r;
+  }
+  function _tLon(x, y) {
+    let r = 300 + x + 2*y + 0.1*x*x + 0.1*x*y + 0.1*Math.sqrt(Math.abs(x));
+    r += (20*Math.sin(6*x*Math.PI) + 20*Math.sin(2*x*Math.PI)) * 2/3;
+    r += (20*Math.sin(x*Math.PI) + 40*Math.sin(x/3*Math.PI)) * 2/3;
+    r += (150*Math.sin(x/12*Math.PI) + 300*Math.sin(x/30*Math.PI)) * 2/3;
+    return r;
+  }
+  function _delta(lon, lat) {
+    let dLat = _tLat(lon - 105, lat - 35), dLon = _tLon(lon - 105, lat - 35);
+    const rad = lat * D2R;
+    let m = Math.sin(rad); m = 1 - GCJ_EE * m * m;
+    const sm = Math.sqrt(m);
+    dLat = (dLat * 180) / ((GCJ_A * (1 - GCJ_EE)) / (m * sm) * Math.PI);
+    dLon = (dLon * 180) / (GCJ_A / sm * Math.cos(rad) * Math.PI);
+    return [dLon, dLat];
+  }
+  function wgs84ToGcj02(lon, lat) {
+    if (outOfChina(lon, lat)) return { lon, lat };
+    const d = _delta(lon, lat);
+    return { lon: lon + d[0], lat: lat + d[1] };
+  }
+  function gcj02ToWgs84(lon, lat) {
+    if (outOfChina(lon, lat)) return { lon, lat };
+    let wlon = lon, wlat = lat;
+    for (let i = 0; i < 6; i++) {
+      const d = _delta(wlon, wlat);
+      wlon = lon - d[0]; wlat = lat - d[1];
+    }
+    return { lon: wlon, lat: wlat };
+  }
+  function bd09ToGcj02(lon, lat) {
+    const x = lon - 0.0065, y = lat - 0.006;
+    let z = Math.sqrt(x*x + y*y) - 0.00002*Math.sin(y*Math.PI*3000/180);
+    let theta = Math.atan2(y, x) - 0.000003*Math.cos(x*Math.PI*3000/180);
+    return { lon: z*Math.cos(theta), lat: z*Math.sin(theta) };
+  }
+  function gcj02ToBd09(lon, lat) {
+    const z = Math.sqrt(lon*lon + lat*lat) + 0.00002*Math.sin(lat*Math.PI*3000/180);
+    const theta = Math.atan2(lat, lon) + 0.000003*Math.cos(lon*Math.PI*3000/180);
+    return { lon: z*Math.cos(theta) + 0.0065, lat: z*Math.sin(theta) + 0.006 };
+  }
+  // 通用互转：from/to 取 0=WGS84 1=GCJ02 2=BD09
+  function convert(lon, lat, from, to) {
+    from = +from || 0; to = +to || 0;
+    if (from === to) return { lon, lat };
+    let w = { lon, lat };
+    if (from === 1) w = gcj02ToWgs84(lon, lat);
+    else if (from === 2) { const g = bd09ToGcj02(lon, lat); w = gcj02ToWgs84(g.lon, g.lat); }
+    if (to === 0) return w;
+    if (to === 1) return wgs84ToGcj02(w.lon, w.lat);
+    const g = wgs84ToGcj02(w.lon, w.lat);
+    return gcj02ToBd09(g.lon, g.lat);
+  }
+
   return {
     forward, inverse, gridToLatLon, latLonToGrid,
     parseGridInput, cm3, cm6, zone3Of, zone6Of,
+    wgs84ToGcj02, gcj02ToWgs84, bd09ToGcj02, gcj02ToBd09, convert,
     ellipsoid: { a, f, e2 }
   };
 })();

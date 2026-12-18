@@ -1042,29 +1042,42 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
   function doConvertInForm() {
     const X = $('fldX').value, Y = $('fldY').value;
     const mode = $('fldZoneMode').value, zv = $('fldZoneVal').value;
+    const outCrs = +($('fldOutCrs') ? $('fldOutCrs').value : 0);
     if (!X || !Y) { toast('请填写 X、Y 平面坐标'); return; }
+    // 高斯反算永远先得到 WGS84/CGCS2000（天地图基准）
     const r = Gauss.gridToLatLon(X, Y, mode, zv);
     if (r.error) { $('coordResult').innerHTML = '<span style="color:var(--red)">✕ ' + esc(r.error) + '</span>'; toast(r.error); return; }
-    $('fldLat').value = r.lat.toFixed(6);
-    $('fldLng').value = r.lon.toFixed(6);
-    // 同步到选点地图
-    if (formMap) { formMap.setView([r.lat, r.lon], 13, { animate: false }); setFormPoint(r.lat, r.lon, false); }
+    const wgs = { lat: r.lat, lon: r.lon };
+    const out = outCrs === 0 ? wgs : Gauss.convert(wgs.lon, wgs.lat, 0, outCrs);
+    const gcj = Gauss.wgs84ToGcj02(wgs.lon, wgs.lat);
+    // 填入经纬度字段的是所选坐标系的值
+    $('fldLat').value = out.lat.toFixed(6);
+    $('fldLng').value = out.lon.toFixed(6);
+    // 选点地图始终用 WGS84 定位（天地图底图基准），避免 GCJ-02 点位偏移
+    if (formMap) { formMap.setView([wgs.lat, wgs.lon], 13, { animate: false }); setFormPoint(wgs.lat, wgs.lon, false); }
     const warn = (r.warnings || []).length ? '（' + r.warnings.join('；') + '）' : '';
-    $('coordResult').innerHTML =
-      `<span style="color:var(--green)">✓ 转换成功</span>　纬度 <b>${r.lat.toFixed(6)}</b>　经度 <b>${r.lon.toFixed(6)}</b>　` +
-      `<span style="color:var(--muted)">中央子午线 ${r.cm}°${warn}</span>`;
+    const crsName = ['WGS84/CGCS2000', 'GCJ-02 火星坐标', 'BD-09 百度'][outCrs];
+    let html = `<span style="color:var(--green)">✓ 已按 ${crsName} 输出</span>　纬度 <b>${out.lat.toFixed(6)}</b>　经度 <b>${out.lon.toFixed(6)}</b><br>`;
+    html += `<span style="color:var(--muted)">天地图WGS84：${wgs.lat.toFixed(6)}, ${wgs.lon.toFixed(6)}　|　奥维GCJ-02：${gcj.lat.toFixed(6)}, ${gcj.lon.toFixed(6)}</span>`;
+    if (outCrs !== 0) html += `<br><span style="color:var(--orange)">⚠ 当前填入的是 ${crsName}，直接打到天地图会偏移约 460 米；打点请用 WGS84。</span>`;
+    html += `<span style="color:var(--muted)">　中央子午线 ${r.cm}°${warn}</span>`;
+    $('coordResult').innerHTML = html;
   }
 
   function doReverseInForm() {
     const lat = $('fldLat').value, lon = $('fldLng').value;
     const mode = $('fldZoneMode').value, zv = $('fldZoneVal').value;
+    const outCrs = +($('fldOutCrs') ? $('fldOutCrs').value : 0);
     if (!lat || !lon) { toast('请填写纬度、经度'); return; }
-    const r = Gauss.latLonToGrid(lat, lon, mode, zv);
+    // 若输入经纬度是 GCJ-02/BD-09，先转回 WGS84 再做高斯正算
+    const wgs = outCrs === 0 ? { lon: +lon, lat: +lat } : Gauss.convert(+lon, +lat, outCrs, 0);
+    const r = Gauss.latLonToGrid(wgs.lat, wgs.lon, mode, zv);
     if (r.error) { $('coordResult').innerHTML = '<span style="color:var(--red)">✕ ' + esc(r.error) + '</span>'; toast(r.error); return; }
     $('fldX').value = r.x;
     $('fldY').value = r.y;
+    const hint = outCrs === 0 ? '' : `<br><span style="color:var(--muted)">输入 ${['WGS84','GCJ-02','BD-09'][outCrs]} 已先转回 WGS84(${wgs.lat.toFixed(6)}, ${wgs.lon.toFixed(6)}) 再正算</span>`;
     $('coordResult').innerHTML =
-      `<span style="color:var(--green)">✓ 反算成功</span>　X <b>${r.x}</b>　Y <b>${r.y}</b>　<span style="color:var(--muted)">中央子午线 ${r.cm}°</span>`;
+      `<span style="color:var(--green)">✓ 反算成功</span>　X <b>${r.x}</b>　Y <b>${r.y}</b>　<span style="color:var(--muted)">中央子午线 ${r.cm}°</span>${hint}`;
   }
 
   function saveForm() {
@@ -1485,14 +1498,36 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
       const r = Gauss.gridToLatLon($('cX').value, $('cY').value, $('cMode').value, $('cZoneVal').value);
       if (r.error) { $('cResult').innerHTML = '<span style="color:var(--red)">✕ ' + esc(r.error) + '</span>'; return; }
       $('cLat').value = r.lat.toFixed(6); $('cLon').value = r.lon.toFixed(6);
+      const gcj = Gauss.wgs84ToGcj02(r.lon, r.lat);
       const warn = (r.warnings || []).length ? '（' + r.warnings.join('；') + '）' : '';
-      $('cResult').innerHTML = `<span style="color:var(--green)">✓ 转换成功</span>　纬度 <b>${r.lat.toFixed(6)}</b>　经度 <b>${r.lon.toFixed(6)}</b>　<span style="color:var(--muted)">中央子午线 ${r.cm}°${warn}</span>`;
+      $('cResult').innerHTML =
+        `<span style="color:var(--green)">✓ 成功</span>　天地图WGS84 <b>${r.lat.toFixed(6)}, ${r.lon.toFixed(6)}</b><br>` +
+        `<span style="color:var(--muted)">奥维GCJ-02 ${gcj.lat.toFixed(6)}, ${gcj.lon.toFixed(6)}　·　中央子午线 ${r.cm}°${warn}</span>`;
     };
     $('coordDoForward').onclick = () => {
       const r = Gauss.latLonToGrid($('cLat').value, $('cLon').value, $('cMode').value, $('cZoneVal').value);
       if (r.error) { $('cResult').innerHTML = '<span style="color:var(--red)">✕ ' + esc(r.error) + '</span>'; return; }
       $('cX').value = r.x; $('cY').value = r.y;
       $('cResult').innerHTML = `<span style="color:var(--green)">✓ 反算成功</span>　X <b>${r.x}</b>　Y <b>${r.y}</b>　<span style="color:var(--muted)">中央子午线 ${r.cm}°</span>`;
+    };
+    // 经纬度坐标系互转（GCJ-02 / WGS84 / BD-09）
+    const swDo = $('swDo');
+    if (swDo) swDo.onclick = () => {
+      const lon = +$('swLon').value, lat = +$('swLat').value;
+      const from = +$('swFrom').value, to = +$('swTo').value;
+      if (!isFinite(lon) || !isFinite(lat)) { $('swResult').innerHTML = '<span style="color:var(--red)">✕ 请填写有效的经度和纬度</span>'; return; }
+      const r = Gauss.convert(lon, lat, from, to);
+      const name = ['WGS84/CGCS2000', 'GCJ-02 火星坐标', 'BD-09 百度'];
+      $('swResult').innerHTML =
+        `<span style="color:var(--green)">✓ ${name[from]} → ${name[to]}</span><br>` +
+        `经度 <b>${r.lon.toFixed(8)}</b>　纬度 <b>${r.lat.toFixed(8)}</b>` +
+        `<br><span style="color:var(--muted)">可点下方按钮复制</span>　<button class="btn btn-light btn-sm" id="swCopy" type="button">复制结果</button>`;
+      $('swCopy').onclick = () => {
+        const txt = `${r.lat.toFixed(8)}, ${r.lon.toFixed(8)}`;
+        const done = () => toast('已复制：' + txt);
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(done).catch(() => toast(txt));
+        else { const ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (e) {} document.body.removeChild(ta); done(); }
+      };
     };
   }
 

@@ -238,7 +238,7 @@
         <!-- 坐标转换区 -->
         <div class="fg full coord-box">
           <label>🧭 大地2000（CGCS2000）平面坐标 → 经纬度</label>
-          <small>填入高斯投影坐标 X（北向/纵）、Y（东向/横，米），选好带号或中央子午线后点「一键转换」，自动填入经纬度。Y 带 500000 假东偏移或带带号前缀会自动识别。</small>
+          <small>填入高斯投影坐标 X（北向/纵）、Y（东向/横，米），选好带号或中央子午线后点「一键转换」。Y 带 500000 假东偏移或带带号前缀会自动识别。<b style="color:#b0392f">注意：奥维/高德显示的是 GCJ-02 火星坐标，与天地图(CGCS2000)差约 460 米，请按用途选择输出坐标系。</b></small>
           <div class="coord-grid">
             <input class="field" id="fldX" type="number" step="any" placeholder="X 北向，如 3375476.854">
             <input class="field" id="fldY" type="number" step="any" placeholder="Y 东向，如 528799.743">
@@ -250,6 +250,14 @@
             <input class="field" id="fldZoneVal" type="number" step="any" placeholder="带号/经度，如 38">
             <button class="btn btn-green" id="btnConvert">一键转换</button>
             <button class="btn btn-light" id="btnReverse">反向(经纬度→坐标)</button>
+          </div>
+          <div class="coord-out-row">
+            <label>输出坐标系</label>
+            <select class="field" id="fldOutCrs">
+              <option value="0">WGS84 / CGCS2000（天地图打点用 · 推荐）</option>
+              <option value="1">GCJ-02 火星坐标（奥维/高德显示值）</option>
+              <option value="2">BD-09（百度）</option>
+            </select>
           </div>
           <div class="coord-result" id="coordResult">转换结果会显示在这里</div>
         </div>
@@ -392,7 +400,8 @@
         · 反算：填 X（北向）、Y（东向，米）→ 得到经纬度。<br>
         · 正算：填纬度、经度 → 得到平面坐标。<br>
         · Y 带 500000 假东偏移或带带号前缀（如 38528799）会自动识别剥离。<br>
-        · 带号：3度带中央子午线=带号×3；6度带中央子午线=带号×6−3。
+        · 带号：3度带中央子午线=带号×3；6度带中央子午线=带号×6−3。<br>
+        · <b style="color:var(--orange)">坐标系提醒：</b>天地图/测绘用 <b>CGCS2000≈WGS84</b>；奥维/高德/腾讯显示的是 <b>GCJ-02 火星坐标</b>（相差约 460 米）；百度是 <b>BD-09</b>。下方的「经纬度坐标系互转」可互相换算。
       </div>
       <div class="form-grid" style="margin-top:14px">
         <div class="fg">
@@ -425,6 +434,39 @@
         </div>
       </div>
       <div class="coord-result" id="cResult" style="margin-top:14px">转换结果显示在这里</div>
+
+      <div class="crs-swap-box">
+        <h4>🔁 经纬度坐标系互转（奥维 GCJ-02 ⇄ 天地图 WGS84）</h4>
+        <p class="muted">把奥维/高德复制的经纬度粘进来，转成天地图能准确打点的 WGS84；或反过来转回 GCJ-02 与奥维核对。</p>
+        <div class="crs-swap-grid">
+          <div class="fg">
+            <label>输入经度</label>
+            <input class="field" id="swLon" type="number" step="any" placeholder="119.99432266">
+          </div>
+          <div class="fg">
+            <label>输入纬度</label>
+            <input class="field" id="swLat" type="number" step="any" placeholder="35.82173451">
+          </div>
+          <div class="fg">
+            <label>原坐标系</label>
+            <select class="field" id="swFrom">
+              <option value="1">GCJ-02（奥维/高德/腾讯）</option>
+              <option value="0">WGS84 / CGCS2000（天地图/GPS）</option>
+              <option value="2">BD-09（百度）</option>
+            </select>
+          </div>
+          <div class="fg">
+            <label>目标坐标系</label>
+            <select class="field" id="swTo">
+              <option value="0">WGS84 / CGCS2000（天地图/GPS）</option>
+              <option value="1">GCJ-02（奥维/高德/腾讯）</option>
+              <option value="2">BD-09（百度）</option>
+            </select>
+          </div>
+        </div>
+        <button class="btn btn-green" id="swDo" style="margin-top:10px">立即转换</button>
+        <div class="coord-result" id="swResult" style="margin-top:10px">换算结果显示在这里</div>
+      </div>
     </div>
     <div class="modal-foot">
       <button class="btn btn-light" id="coordClear">清空</button>
