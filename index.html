@@ -7,7 +7,27 @@
 <link rel="stylesheet" href="css/style.css">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 </head>
-<body class="mobile-view-map">
+<body class="mobile-view-map not-logged">
+
+<!-- 登录界面 -->
+<div class="login-screen" id="loginScreen">
+  <div class="login-card">
+    <div class="login-logo">🏗</div>
+    <h1>岩土设计可视化平台</h1>
+    <p class="login-sub">瑞源控股 · 岩土设计历史项目归档</p>
+    <div class="login-field">
+      <label for="loginUser">姓名</label>
+      <input id="loginUser" type="text" placeholder="请输入设计人姓名" autocomplete="username">
+    </div>
+    <div class="login-field">
+      <label for="loginPass">密码</label>
+      <input id="loginPass" type="password" placeholder="请输入密码" autocomplete="current-password">
+    </div>
+    <div class="login-err" id="loginErr"></div>
+    <button class="login-btn" id="loginBtn" type="button">登 录</button>
+    <p class="login-tip">账号为设计人姓名，默认密码 123<br>人员名单可在服务器「允许登录人员.xlsx」中维护</p>
+  </div>
+</div>
 
 <!-- 顶部栏 -->
 <header class="topbar">
@@ -19,8 +39,10 @@
   <div class="stat-chip">📁 <span class="stat-label">项目总数</span> <b id="statTotal">0</b></div>
   <div class="stat-chip">📍 <span class="stat-label">当前显示</span> <b id="statShown">0</b></div>
   <div class="sync-badge" id="syncBadge" title="点击重试连接归档服务">● 连接中…</div>
+  <div class="user-chip" id="userChip" title="当前登录用户，点击退出登录">👤 <span id="userName"></span></div>
   <button class="mobile-menu-btn" id="btnMobileMenu" title="更多操作" aria-label="更多操作">☰</button>
   <div class="top-actions" id="topActions">
+    <button class="btn btn-ghost mobile-only" id="btnLogout">🚪 退出登录</button>
     <button class="btn btn-ghost" id="btnMapSetting">⚙ 地图设置</button>
     <button class="btn btn-ghost" id="btnCoordTool">🧭 坐标转换</button>
     <button class="btn btn-ghost" id="btnSync">🔄 表格同步</button>
@@ -145,11 +167,19 @@
       <div id="map"></div>
       <div class="geo-area-info" id="geoAreaInfo"></div>
       <div class="map-hint" id="mapHint"></div>
-      <div class="legend">
-        <div style="font-weight:700;margin-bottom:4px">图例（按验收状态）</div>
-        <div class="lg"><i class="dot" style="background:#1eaa6a"></i>已验收</div>
-        <div class="lg"><i class="dot" style="background:#e08b1e"></i>待定</div>
-        <div class="lg"><i class="dot" style="background:#d04343"></i>未验收</div>
+      <div class="legend" id="legend">
+        <div class="legend-head">
+          <span>图例 <em>点击筛选</em></span>
+          <button class="legend-toggle" id="legendToggle" type="button" title="收起/展开图例">▴</button>
+        </div>
+        <div class="legend-body">
+          <div class="lg-title">验收状态</div>
+          <div class="lg-chips" id="lgAccepted"></div>
+          <div class="lg-title">项目状态</div>
+          <div class="lg-chips" id="lgStatus"></div>
+          <div class="lg-title">工程类型</div>
+          <div class="lg-chips" id="lgTypes"></div>
+        </div>
       </div>
       <div class="coord-readout" id="coordReadout" title="鼠标所在位置 WGS84 经纬度，点击复制">
         <span class="cr-k">经度</span><b id="coordLng">--</b>
@@ -279,7 +309,7 @@
           <label>工程类型</label>
           <select class="field" id="fldProjType">
             <option value="">请选择</option>
-            <option>基坑</option><option>边坡</option><option>挡墙</option><option>其它</option>
+            <option>地灾</option><option>基坑</option><option>边坡</option><option>挡墙</option><option>其它</option>
           </select>
         </div>
         <div class="fg">
@@ -380,6 +410,12 @@
           <div class="photos-input" id="photosInput" title="把图片拖到这里即可添加"></div>
           <input type="file" id="photoFile" accept="image/*" multiple style="display:none">
           <input class="field" id="fldPhotoUrl" placeholder="粘贴图片链接后回车添加" style="margin-top:8px">
+        </div>
+        <div class="fg full">
+          <label>验收资料 <span class="opt">文件或照片</span></label>
+          <small>验收状态为「是」时，保存后会在该项目文件夹下生成「验收资料」子文件夹；可上传验收报告、图片等文件，也可以把文件拖进下方区域。</small>
+          <div class="photos-input accept-input" id="acceptDocsInput" title="把文件拖到这里即可添加"></div>
+          <input type="file" id="acceptDocFile" multiple style="display:none">
         </div>
         <div class="fg full">
           <label>备注</label>
