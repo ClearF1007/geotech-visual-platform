@@ -147,6 +147,8 @@ a{color:var(--blue);text-decoration:none}
 .lg-chip.on{background:var(--blue-soft);border-color:var(--blue);color:var(--blue);font-weight:600}
 .lg-ico{width:15px;height:18px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
 .lg-ico svg{width:15px;height:18px;display:block}
+.lg-note{display:flex;align-items:flex-start;gap:4px;font-size:9.5px;color:var(--muted);line-height:1.45;margin-top:7px;padding-top:6px;border-top:1px dashed var(--line)}
+.lg-note .nocoord-ico{margin-right:0;vertical-align:0;flex-shrink:0;margin-top:1px}
 /* 地图右下角：鼠标所在位置经纬度读数 */
 .coord-readout{
   position:absolute;right:12px;bottom:30px;z-index:500;
