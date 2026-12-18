@@ -7,6 +7,8 @@ const Store = (function () {
   const KEY = 'geotech_projects_v3';
   const OLD_KEY = 'geotech_projects_v2';
   const TDT_KEY = 'geotech_tdt_token';
+  // 平台固定天地图 tk：所有设备统一使用，访客无需填写
+  const FIXED_TDT_TOKEN = 'b6197ec88068e86a86cded2cebe5d5db';
 
   window.__SERVER_MODE = false; // 静态版：禁用服务器同步
 
@@ -85,10 +87,11 @@ const Store = (function () {
     });
     _write(list);
   }
-  function getToken() { return localStorage.getItem(TDT_KEY) || ''; }
+  function getToken() { return localStorage.getItem(TDT_KEY) || FIXED_TDT_TOKEN; }
   function setToken(t) { localStorage.setItem(TDT_KEY, (t || '').trim()); }
+  function resetToken() { localStorage.removeItem(TDT_KEY); } // 恢复为平台固定 tk
 
-  return { init, all, get, upsert, remove, addMany, replaceAll, getToken, setToken,
+  return { init, all, get, upsert, remove, addMany, replaceAll, getToken, setToken, resetToken,
     setOnRemoteLoad, setOnSyncStatus, refreshFromServer, retrySync, SERVER_MODE: false };
 })();
 

@@ -425,22 +425,21 @@
 <!-- 地图设置 弹窗 -->
 <div class="modal-mask" id="settingMask">
   <div class="dialog">
-    <div class="modal-head"><h2>⚙ 地图密钥设置</h2><button class="x" id="settingClose">×</button></div>
+    <div class="modal-head"><h2>⚙ 地图设置</h2><button class="x" id="settingClose">×</button></div>
     <div class="modal-body">
       <div class="hint-box">
-        本系统底图使用 <b>天地图</b>，需要免费的浏览器端密钥（tk）。<br>
-        申请方式：访问 <a href="https://console.tianditu.gov.cn/api/key" target="_blank">天地图开放平台控制台</a> → 注册登录 → 创建应用 → 勾选「浏览器端」→ 复制生成的 <span class="code">tk</span>。<br>
-        填入下方即可切换到真实天地图；未填写时使用「演示底图」，功能不受影响。<br>
-        <b style="color:var(--orange)">密钥仅保存在你自己的浏览器本地，不会上传。</b>
+        本平台底图使用 <b>天地图</b>，已内置<b style="color:var(--green)">统一密钥</b>，所有设备打开即为真实天地图，<b>无需任何人填写</b>。<br>
+        下方显示的是当前生效的密钥，正常情况下不要改动。<br>
+        若你此前手动填过其它密钥导致底图异常，点「恢复平台默认」即可还原。
       </div>
       <div class="fg" style="margin-top:14px">
-        <label>天地图 tk（浏览器端密钥）</label>
-        <input class="field" id="tdtToken" placeholder="粘贴你的 tk">
+        <label>当前生效的天地图 tk</label>
+        <input class="field" id="tdtToken" readonly style="opacity:.75;cursor:default">
       </div>
     </div>
     <div class="modal-foot">
-      <button class="btn btn-light" id="settingCancel">取消</button>
-      <button class="btn btn-primary" id="settingSave">保存并应用</button>
+      <button class="btn btn-light" id="settingCancel">关闭</button>
+      <button class="btn btn-primary" id="settingSave">恢复平台默认</button>
     </div>
   </div>
 </div>

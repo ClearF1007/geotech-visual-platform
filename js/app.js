@@ -1693,14 +1693,14 @@ window.__SERVER_MODE = false; // 由 store.js 探测后置位
       toast('已清除列筛选');
     };
 
-    // 地图设置
+    // 地图设置：平台统一内置 tk，访客无需填写；可一键恢复默认
     $('btnMapSetting').onclick = () => { $('tdtToken').value = Store.getToken(); $('settingMask').classList.add('show'); };
     $('settingClose').onclick = $('settingCancel').onclick = () => $('settingMask').classList.remove('show');
     $('settingSave').onclick = () => {
-      Store.setToken($('tdtToken').value);
+      if (typeof Store.resetToken === 'function') Store.resetToken(); // 清除访客可能填过的旧 tk
       $('settingMask').classList.remove('show');
-      setBaseLayer(Store.getToken() ? (state.base === 'osm' ? 'tdt_img' : state.base) : 'osm');
-      toast(Store.getToken() ? '地图密钥已保存并应用' : '已清除密钥，使用演示底图');
+      setBaseLayer(state.base === 'osm' ? 'tdt_img' : state.base);
+      toast('已恢复平台统一地图密钥');
     };
 
     // 底图切换
