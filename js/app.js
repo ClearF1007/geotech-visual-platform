@@ -23,7 +23,8 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     current: null,
     base: localStorage.getItem('geotech_base') || 'tdt_img',
     formPhotos: [],
-    formAcceptDocs: []
+    formAcceptDocs: [],
+    formPaymentDocs: []
   };
 
   const $ = id => document.getElementById(id);
@@ -38,6 +39,47 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
   /* ---------- 登录：账号=设计人姓名，密码默认123，名单来自 服务器/允许登录人员.xlsx ---------- */
   const LOGIN_KEY = 'geotech_login_user';
   const API_ORIGIN = (location.protocol === 'http:' || location.protocol === 'https:') ? '' : 'http://localhost:8090';
+
+  /* ---------- 调整记录：时间 + 设备 + 操作人 + 调整内容，由归档服务写入 服务器/调整记录.xlsx ---------- */
+  function formatLocalTime(d) {
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  }
+  function deviceLabel() {
+    const ua = navigator.userAgent || '';
+    let os = '未知设备';
+    if (/Windows NT 10|Windows NT 11/.test(ua)) os = 'Windows 10/11';
+    else if (/Windows/.test(ua)) os = 'Windows';
+    else if (/Android/.test(ua)) os = 'Android';
+    else if (/iPhone|iPad|iPod/.test(ua)) os = 'iOS';
+    else if (/Mac OS X/.test(ua)) os = 'macOS';
+    else if (/Linux/.test(ua)) os = 'Linux';
+    let br = '浏览器';
+    if (/MicroMessenger/i.test(ua)) br = '微信';
+    else if (/Edg\//.test(ua)) br = 'Edge';
+    else if (/Chrome\//.test(ua)) br = 'Chrome';
+    else if (/Firefox\//.test(ua)) br = 'Firefox';
+    else if (/Safari\//.test(ua)) br = 'Safari';
+    const touch = (navigator.maxTouchPoints || 0) > 1 && /Android|iOS/.test(os);
+    return `${os} · ${br}${touch ? ' · 触屏' : ''}`;
+  }
+  function logActivity(record) {
+    const text = String(record || '').trim();
+    if (!text) return;
+    // 静态展示版（https 且非归档服务模式）不写日志；file:// 打开时仍写本机归档服务
+    if (!window.__SERVER_MODE && !/^file:$/.test(location.protocol)) return;
+    try {
+      const body = JSON.stringify({
+        time: formatLocalTime(new Date()),
+        device: deviceLabel(),
+        user: localStorage.getItem(LOGIN_KEY) || '',
+        record: text
+      });
+      fetch(API_ORIGIN + '/api/log', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body
+      }).catch(() => { /* 归档服务不可用时忽略，不影响主流程 */ });
+    } catch (e) { /* 忽略 */ }
+  }
   // 名单文件读取失败时的兜底人员（与初始 xlsx 一致，密码 123）
   const DEFAULT_LOGIN_USERS = {
     '邵尉': '123', '高君义': '123', '楚英军': '123', '修云飞': '123', '冯秋华': '123', '张亚蔚': '123',
@@ -144,7 +186,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
   const SUPPORT_OPTS = [...SUPPORT_GROUPS['基坑'], ...SUPPORT_GROUPS['边坡']].filter((v, i, a) => a.indexOf(v) === i);
   const WATERSTOP_OPTS = ['明排','降水井+疏干井（回灌井）','高压旋喷桩','水泥土搅拌桩','三轴搅拌桩','地下连续墙','注浆','其他'];
   const LEVEL_OPTS = ['一级','二级','三级','其它'];
-  const PROJTYPE_OPTS = ['地灾','基坑','边坡','挡墙','其它'];
+  const PROJTYPE_OPTS = ['地灾','基坑','边坡','挡墙','其他'];
   const PROJSTATUS_OPTS = ['在建','已完成','投标','投标未中','挂靠','未实施','取消'];
   const YESNO_OPTS = ['是','否','待定'];
 
@@ -289,7 +331,10 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     rebuildNameYearChips();
     $('statTotal').textContent = all.length;
     $('statShown').textContent = state.filtered.length;
-    $('mapCount').textContent = `（显示 ${state.filtered.length} / ${all.length} 个项目）`;
+    const locatedCount = state.filtered.filter(p => !!coordOf(p)).length;
+    const unlocated = state.filtered.length - locatedCount;
+    $('mapCount').textContent = `（显示 ${state.filtered.length} / ${all.length} 个项目，地图打点 ${locatedCount} 个` +
+      (unlocated ? `，${unlocated} 个未输入坐标` : '') + '）';
     syncLegendChips();
     // tableCount 由 renderTable 按逐列筛选后的实际行数设置（含列筛选）
   }
@@ -654,18 +699,31 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     return p.accepted === '是' ? '#1eaa6a' : (p.accepted === '否' ? '#d04343' : '#e08b1e');
   }
 
+  // 有效坐标判断：空字符串/0,0/越界都视为“未输入坐标”（避免 Number('')===0 被当成有效坐标堆到海上）
+  function coordOf(p) {
+    if (!p) return null;
+    const rawLat = p.lat, rawLng = p.lng;
+    if (rawLat === '' || rawLng === '' || rawLat == null || rawLng == null) return null;
+    const lat = Number(rawLat), lng = Number(rawLng);
+    if (!isFinite(lat) || !isFinite(lng)) return null;
+    if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+    if (lat === 0 && lng === 0) return null;
+    return { lat, lng };
+  }
+
   /* ---------- 工程类型 / 项目状态 → 图标样式 ---------- */
-  const TYPE_LIST = ['地灾','基坑','边坡','挡墙'];
+  const TYPE_LIST = ['地灾','基坑','边坡','挡墙','其他'];
   function projTypeOf(p) {
-    const raw = String(p.projType || '').trim();
+    let raw = String(p.projType || '').trim();
+    if (raw === '其它') raw = '其他';
     if (TYPE_LIST.indexOf(raw) >= 0) return raw;
-    if (raw) return '其它';
+    if (raw) return '其他';
     const name = String(p.name || '');
     if (/地灾|地质灾害|塌陷|危险性评估|稳定性评估|采空|滑坡|崩塌|泥石流|地面沉降/.test(name)) return '地灾';
     if (/基坑|支护|开挖|降水|抗浮/.test(name)) return '基坑';
     if (/挡墙|挡土墙/.test(name)) return '挡墙';
     if (/边坡/.test(name)) return '边坡';
-    return '其它';
+    return '其他';
   }
   function statusStyle(p) {
     const s = String(p.projStatus || '');
@@ -676,7 +734,14 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     if (s === '未实施' || s === '取消') return 'none';
     return 'default';
   }
-  // 标记图标：形状区分工程类型（地灾/基坑/边坡/挡墙），颜色区分验收状态，样式区分项目状态
+  // 图标内文字：优先显示项目名称第一个字；图例/无名称示例回退为工程类型简称
+  function markerLabel(p) {
+    const name = String((p && p.name) || '').trim();
+    if (name) return Array.from(name)[0];
+    const type = projTypeOf(p);
+    return ({ '地灾': '灾', '基坑': '坑', '边坡': '坡', '挡墙': '墙', '其他': '其' })[type] || '项';
+  }
+  // 标记图标：形状区分工程类型（地灾/基坑/边坡/挡墙/其他），颜色区分验收状态，样式区分项目状态
   function markerSvg(p, color) {
     const type = projTypeOf(p);
     const st = statusStyle(p);
@@ -687,25 +752,26 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     const dashAttr = dash ? ` stroke-dasharray="${dash}"` : '';
     const opAttr = opacity < 1 ? ` opacity="${opacity}"` : '';
     const common = `fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round"${dashAttr}${opAttr}`;
-    let shape = '', ty = 19, ch = '项';
+    let shape = '', ty = 19;
+    const ch = markerLabel(p);
     if (type === '地灾') {
-      ch = '灾'; ty = 19;
+      ty = 19;
       shape = `<path d="M17 1 L33 17 L17 38 L1 17 Z" ${common}/>`;
     } else if (type === '基坑') {
-      ch = '坑'; ty = 18;
+      ty = 18;
       shape = `<rect x="3" y="3" width="28" height="27" rx="7" ${common}/><path d="M11 29 L17 39 L23 29 Z" ${common}/>`;
     } else if (type === '边坡') {
-      ch = '坡'; ty = 23;
+      ty = 23;
       shape = `<path d="M17 2 L32 30 L22 30 L17 39 L12 30 L2 30 Z" ${common}/>`;
     } else if (type === '挡墙') {
-      ch = '墙'; ty = 18;
+      ty = 18;
       shape = `<path d="M8 3 H26 L33 17 L26 30 H8 L1 17 Z" ${common}/>`;
     } else {
-      ch = '项'; ty = 18;
+      ty = 18;
       shape = `<circle cx="17" cy="17" r="14" ${common}/><path d="M11 28 L17 39 L23 28 Z" ${common}/>`;
     }
     return `<svg viewBox="0 0 34 40" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">${shape}` +
-      `<text x="17" y="${ty}" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="${textFill}"${opacity < 1 ? ` opacity="${opacity}"` : ''}>${ch}</text></svg>`;
+      `<text x="17" y="${ty}" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="${textFill}"${opacity < 1 ? ` opacity="${opacity}"` : ''}>${esc(ch)}</text></svg>`;
   }
 
   /* ---------- 图例：验收状态 / 项目状态 / 工程类型 三组可点击筛选 ---------- */
@@ -721,7 +787,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     { vals: ['挂靠'], label: '挂靠', sample: { projType: '基坑', accepted: '是', projStatus: '挂靠' } },
     { vals: ['未实施', '取消'], label: '未实施/取消', sample: { projType: '基坑', accepted: '是', projStatus: '未实施' } }
   ];
-  const LEGEND_TYPES = ['地灾', '基坑', '边坡', '挡墙'];
+  const LEGEND_TYPES = ['地灾', '基坑', '边坡', '挡墙', '其他'];
   function renderLegend() {
     const acc = $('lgAccepted'), st = $('lgStatus'), tp = $('lgTypes');
     if (!acc || !st || !tp) return;
@@ -809,8 +875,9 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
   function renderMapMarkers() {
     markerLayer.clearLayers();
     state.filtered.forEach(p => {
-      const lat = Number(p.lat), lng = Number(p.lng);
-      if (!isFinite(lat) || !isFinite(lng)) return;
+      const c = coordOf(p);
+      if (!c) return; // 未输入坐标的项目不在地图上打点（清单中整行浅灰提示）
+      const lat = c.lat, lng = c.lng;
       const color = markerColor(p);
       const st = statusStyle(p);
       const type = projTypeOf(p);
@@ -1092,18 +1159,36 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     renderTableBody();
   }
 
+  // 更新时间戳：未输入筛选条件时，清单按最近更新/调整时间倒序排列
+  function updatedTimeOf(p) {
+    const t = Date.parse((p && (p.updatedAt || p.createdAt)) || '');
+    return isFinite(t) ? t : 0;
+  }
+  // 是否输入了任意筛选条件（侧栏筛选 + 清单列筛选）
+  function hasActiveFilter(vis) {
+    if (filters.keyword || filters.designer || filters.owner || filters.contractor) return true;
+    if (filters.yearFrom != null || filters.yearTo != null) return true;
+    if (['support','waterstop','level','projType','projStatus','accepted','backfilled','nameYear']
+      .some(k => filters[k] && filters[k].size > 0)) return true;
+    const cols = vis || getVisibleCols();
+    if (cols.some(k => state.colFilters[k] && String(state.colFilters[k]).trim())) return true;
+    return false;
+  }
+
   function renderTableBody() {
     const vis = getVisibleCols();
     const cols = vis.map(k => TABLE_COLS.find(c => c.key === k)).filter(Boolean);
 
     // 逐列筛选后再展示
-    const list = state.filtered.filter(p =>
+    let list = state.filtered.filter(p =>
       Object.keys(state.colFilters).every(k => {
         if (!state.colFilters[k]) return true;
         if (!vis.includes(k)) return true; // 隐藏列的筛选不生效
         return matchColFilter(p, k, state.colFilters[k]);
       })
     );
+    const noFilter = !hasActiveFilter(vis);
+    if (noFilter) list = list.slice().sort((a, b) => updatedTimeOf(b) - updatedTimeOf(a));
     state.tableShown = list;
 
     const tb = $('tbody');
@@ -1111,14 +1196,17 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     if (list.length === 0) {
       tb.innerHTML = `<tr><td colspan="${span}" class="empty">没有符合条件的项目。试试调整筛选条件，或登记一个新项目。</td></tr>`;
     } else {
-      tb.innerHTML = list.map(p => `
-        <tr data-id="${p.id}" title="双击此行在地图中定位">
+      tb.innerHTML = list.map(p => {
+        const noCoord = !coordOf(p);
+        return `
+        <tr data-id="${p.id}" class="${noCoord ? 'row-nocoord' : ''}" title="${noCoord ? '未输入坐标，无法在地图定位（可在编辑中补录）' : '双击此行在地图中定位'}">
           ${cols.map(c => `<td${c.key==='name'?' class="name"':''}>${renderCell(p, c)}</td>`).join('')}
           <td class="row-actions">
             <button onclick="window.__editProject('${p.id}')">编辑</button>
             <button class="del" onclick="window.__deleteProject('${p.id}')">删</button>
           </td>
-        </tr>`).join('');
+        </tr>`;
+      }).join('');
       // 单击项目名开详情；双击整行定位
       tb.querySelectorAll('tr[data-id]').forEach(tr => {
         const id = tr.dataset.id;
@@ -1126,13 +1214,15 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
         tr.ondblclick = () => window.__locateRow(id);
       });
     }
-    $('tableCount').textContent = `${list.length} 条记录`;
+    $('tableCount').textContent = `${list.length} 条记录` + (noFilter ? ' · 按最近更新时间排序' : '');
   }
+
+  const NOCOORD_ICON = '<span class="nocoord-ico" title="未输入坐标，暂不能在地图定位"><svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5A2.5 2.5 0 1 1 12 6a2.5 2.5 0 0 1 0 5.5z" fill="#9aa7b6"/></svg></span>';
 
   function renderCell(p, c) {
     const v = p[c.key];
     switch (c.key) {
-      case 'name': return esc(p.name);
+      case 'name': return (coordOf(p) ? '' : NOCOORD_ICON) + esc(p.name);
       case 'level': return v ? `<span class="pill b">${esc(v)}</span>` : '—';
       case 'accepted': case 'backfilled': return pill(v);
       case 'projStatus': return v ? `<span class="pill o">${esc(v)}</span>` : '—';
@@ -1146,8 +1236,9 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
   function locateRow(id) {
     const p = Store.get(id);
     if (!p) return;
-    const lat = +p.lat, lng = +p.lng;
-    if (!isFinite(lat) || !isFinite(lng)) { toast('该项目未录入经纬度，无法定位（可在编辑中转换坐标）'); return; }
+    const c = coordOf(p);
+    if (!c) { toast('该项目未录入经纬度，无法定位（可在编辑中转换坐标）'); return; }
+    const lat = c.lat, lng = c.lng;
     closeDetail();
     if (window.__geotechSetMobileView) window.__geotechSetMobileView('map');
     map.flyTo([lat, lng], 16, { duration: 0.8 });
@@ -1172,7 +1263,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     $('dMeta').textContent = [p.code, p.locationDesc].filter(Boolean).join(' · ') || '暂无位置信息';
     const item = (k, v, full) => v ? `<div class="info-item${full?' full':''}"><div class="k">${k}</div><div class="v">${esc(v)}</div></div>` : '';
     let html = '<div class="info-grid">';
-    html += item('项目编号', p.code) + item('工程类型', p.projType);
+    html += item('项目编号', p.code) + item('工程类型', p.projType === '其它' ? '其他' : p.projType);
     html += item('项目状态', p.projStatus) + item('设计日期', p.designDate);
     html += item('设计等级', p.level) + item('开挖深度', p.depth ? p.depth + ' m' : '');
     html += item('合同额', p.contractAmount !== '' && p.contractAmount != null ? '¥' + p.contractAmount + ' 万元' : '') + item('项目位置', p.locationDesc);
@@ -1229,6 +1320,26 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
       html += '<div class="no-photo">暂无验收资料。</div>';
     }
 
+    // 付款材料：有付款资料时在项目文件夹中新建「付款材料」子文件夹（与验收状态无关）
+    html += '<div class="sec-title">💰 付款材料</div>';
+    const pays = paymentDocsOf(p);
+    html += `<div class="accept-bar">
+      <button class="btn btn-green btn-sm" id="dUploadPayment" type="button">＋ 上传付款材料（文件/照片）</button>
+      <input type="file" id="dPaymentFile" multiple style="display:none">
+      <span class="accept-bar-tip">保存到项目文件夹「付款材料」</span>
+    </div>`;
+    if (pays.length) {
+      html += '<div class="accept-grid">' + pays.map((d, i) => {
+        const rm = `<button class="accept-rm" title="移除" onclick="window.__rmPaymentDoc(${i})">×</button>`;
+        if (isImageSrc(d.src, d.name)) {
+          return `<div class="accept-item"><img src="${esc(d.src)}" alt="${esc(d.name)}" onclick="window.__zoom('${esc(d.src).replace(/'/g, '%27')}')">${rm}<div class="accept-name" title="${esc(d.name)}">${esc(d.name)}</div></div>`;
+        }
+        return `<div class="accept-item accept-file"><a href="${esc(d.src)}" target="_blank" rel="noopener"><span class="af-ico">📄</span><span class="af-name" title="${esc(d.name)}">${esc(d.name)}</span></a>${rm}</div>`;
+      }).join('') + '</div>';
+    } else {
+      html += '<div class="no-photo">暂无付款材料。</div>';
+    }
+
     $('drawerBody').innerHTML = html;
     $('drawerMask').classList.add('show');
     $('drawer').classList.add('show');
@@ -1245,16 +1356,44 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
         const proj = Store.get(id);
         if (!proj) return;
         const list = acceptDocsOf(proj);
+        const names = [];
         for (const f of files) {
           let dataUrl = '';
           try { dataUrl = await fileToDataURL(f); } catch (err) { continue; }
           const src = await uploadAcceptDataUrl(f.name, dataUrl, proj);
-          list.push({ name: f.name, src });
+          list.push({ name: f.name, src }); names.push(f.name);
         }
         proj.acceptDocs = list;
         Store.upsert(proj);
+        if (names.length) logActivity(`上传验收资料「${proj.name}」${names.length} 份：${names.join('、')}`);
         openDetail(id);
         toast('验收资料已上传并保存');
+      };
+    }
+    // 绑定付款材料上传
+    const payBtn = $('dUploadPayment'), payFile = $('dPaymentFile');
+    if (payBtn && payFile) {
+      payBtn.onclick = () => payFile.click();
+      payFile.onchange = async e => {
+        const files = Array.from(e.target.files || []);
+        e.target.value = '';
+        if (!files.length) return;
+        toast('正在上传 ' + files.length + ' 份付款材料…');
+        const proj = Store.get(id);
+        if (!proj) return;
+        const list = paymentDocsOf(proj);
+        const names = [];
+        for (const f of files) {
+          let dataUrl = '';
+          try { dataUrl = await fileToDataURL(f); } catch (err) { continue; }
+          const src = await uploadPaymentDataUrl(f.name, dataUrl, proj);
+          list.push({ name: f.name, src }); names.push(f.name);
+        }
+        proj.paymentDocs = list;
+        Store.upsert(proj);
+        if (names.length) logActivity(`上传付款材料「${proj.name}」${names.length} 份：${names.join('、')}`);
+        openDetail(id);
+        toast('付款材料已上传并保存');
       };
     }
   }
@@ -1264,15 +1403,17 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     $('drawer').classList.remove('show');
   }
 
-  /* ---------- 验收资料（文件/照片） ---------- */
-  function acceptDocsOf(p) {
-    const arr = Array.isArray(p && p.acceptDocs) ? p.acceptDocs : [];
+  /* ---------- 验收资料 / 付款材料（文件/照片） ---------- */
+  function docsOf(p, field, fallback) {
+    const arr = Array.isArray(p && p[field]) ? p[field] : [];
     return arr.map((d, i) => {
-      if (typeof d === 'string') return { name: d.split('/').pop() || ('验收资料' + (i + 1)), src: d };
+      if (typeof d === 'string') return { name: d.split('/').pop() || (fallback + (i + 1)), src: d };
       if (!d || !d.src) return null;
-      return { name: d.name || d.src.split('/').pop() || ('验收资料' + (i + 1)), src: d.src };
+      return { name: d.name || d.src.split('/').pop() || (fallback + (i + 1)), src: d.src };
     }).filter(Boolean);
   }
+  function acceptDocsOf(p) { return docsOf(p, 'acceptDocs', '验收资料'); }
+  function paymentDocsOf(p) { return docsOf(p, 'paymentDocs', '付款材料'); }
   function isImageSrc(src, name) {
     return /^data:image\//i.test(src) || /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test(String(name || src || ''));
   }
@@ -1284,13 +1425,15 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
       r.readAsDataURL(file);
     });
   }
-  async function uploadAcceptDataUrl(filename, dataUrl, proj) {
+  async function uploadDocDataUrl(kind, filename, dataUrl, proj) {
+    const endpoint = kind === 'payment' ? '/api/payment-upload' : '/api/accept-upload';
+    const fallbackName = kind === 'payment' ? '付款材料' : '验收资料';
     try {
-      const resp = await fetch(API_ORIGIN + '/api/accept-upload', {
+      const resp = await fetch(API_ORIGIN + endpoint, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           code: proj.code || '', name: proj.name || '', designDate: proj.designDate || '',
-          filename: filename || '验收资料', dataUrl
+          filename: filename || fallbackName, dataUrl
         })
       });
       if (resp.ok) {
@@ -1300,6 +1443,8 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     } catch (e) { /* 离线/静态版回退为 dataURL，随后同步时由服务端落盘 */ }
     return dataUrl;
   }
+  function uploadAcceptDataUrl(filename, dataUrl, proj) { return uploadDocDataUrl('accept', filename, dataUrl, proj); }
+  function uploadPaymentDataUrl(filename, dataUrl, proj) { return uploadDocDataUrl('payment', filename, dataUrl, proj); }
 
   /* ---------- 支护/止水 多选面板 ---------- */
   function renderPicker(containerId, groups, currentValues) {
@@ -1436,7 +1581,12 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     $('fldId').value = project ? project.id : '';
     Object.keys(FIELD_MAP).forEach(k => {
       if (k === 'support' || k === 'waterstop') return; // 由多选面板接管
-      $(FIELD_MAP[k]).value = project ? (project[k] != null ? project[k] : '') : '';
+      let val = project ? (project[k] != null ? project[k] : '') : '';
+      if (k === 'projType') {
+        if (val === '其它') val = '其他';
+        else if (val && PROJTYPE_OPTS.indexOf(val) < 0) val = '其他';
+      }
+      $(FIELD_MAP[k]).value = val;
     });
     // 多选面板回填（兼容旧数据：无类别前缀的值也能勾中）
     setPickerValues('supportPicker', project ? project.support : '');
@@ -1451,6 +1601,8 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     renderFormPhotos();
     state.formAcceptDocs = acceptDocsOf(project);
     renderFormAcceptDocs();
+    state.formPaymentDocs = paymentDocsOf(project);
+    renderFormPaymentDocs();
     $('modalMask').classList.add('show');
     refreshFormMap(project);
   }
@@ -1499,6 +1651,38 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
       reader.onload = e => {
         state.formAcceptDocs.push({ name: file.name, src: e.target.result });
         renderFormAcceptDocs();
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  /* ---------- 表单内付款材料（文件/照片） ---------- */
+  function renderFormPaymentDocs() {
+    const box = $('paymentDocsInput');
+    if (!box) return;
+    box.innerHTML = '';
+    state.formPaymentDocs.forEach((d, i) => {
+      const el = document.createElement('div');
+      if (isImageSrc(d.src, d.name)) {
+        el.className = 'thumb accept-thumb';
+        el.innerHTML = `<img src="${esc(d.src)}" alt="${esc(d.name)}" title="${esc(d.name)}"><button class="rm" onclick="window.__rmPaymentDocForm(${i})">×</button>`;
+      } else {
+        el.className = 'file-thumb';
+        el.innerHTML = `<span class="ft-ico">📄</span><span class="ft-name" title="${esc(d.name)}">${esc(d.name)}</span><button class="rm" onclick="window.__rmPaymentDocForm(${i})">×</button>`;
+      }
+      box.appendChild(el);
+    });
+    const add = document.createElement('div');
+    add.className = 'add-photo';
+    add.innerHTML = '＋<br>上传文件'; add.onclick = () => $('paymentDocFile').click();
+    box.appendChild(add);
+  }
+  function handlePaymentFiles(files) {
+    Array.from(files || []).forEach(file => {
+      const reader = new FileReader();
+      reader.onload = e => {
+        state.formPaymentDocs.push({ name: file.name, src: e.target.result });
+        renderFormPaymentDocs();
       };
       reader.readAsDataURL(file);
     });
@@ -1566,6 +1750,48 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
       `<span style="color:var(--green)">✓ 反算成功</span>　X <b>${r.x}</b>　Y <b>${r.y}</b>　<span style="color:var(--muted)">中央子午线 ${r.cm}°</span>${hint}`;
   }
 
+  /* ---------- 调整记录文案 ---------- */
+  const CHANGE_LABELS = {
+    name:'项目名称', code:'项目编号', locationDesc:'项目位置', projType:'工程类型', projStatus:'项目状态',
+    level:'设计等级', depth:'开挖深度', contractAmount:'合同额', support:'支护形式', supportExtra:'支护形式补充',
+    waterstop:'止水形式', waterstopExtra:'止水形式补充', accepted:'是否验收', backfilled:'是否回填',
+    designDate:'设计时间', designer:'设计人', owner:'建设单位', ownerContact:'建设单位联系人',
+    designUnit:'设计单位', contractor:'施工单位', contractorContact:'施工单位联系人',
+    review:'评审进度', registrant:'登记人', remark:'备注'
+  };
+  function briefValue(v) {
+    const s = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+    if (!s) return '空';
+    return s.length > 26 ? s.slice(0, 26) + '…' : s;
+  }
+  function describeChange(oldP, p) {
+    if (!oldP) {
+      const bits = [];
+      if (p.code) bits.push('编号 ' + p.code);
+      if (p.projType) bits.push(p.projType);
+      bits.push(coordOf(p) ? '已定位' : '未输入坐标');
+      return `登记新项目「${p.name}」（${bits.join('，')}）`;
+    }
+    const changed = [];
+    Object.keys(CHANGE_LABELS).forEach(k => {
+      const a = oldP[k] == null ? '' : String(oldP[k]);
+      const b = p[k] == null ? '' : String(p[k]);
+      if (a !== b) changed.push(`${CHANGE_LABELS[k]}：${briefValue(a)}→${briefValue(b)}`);
+    });
+    const oldCoord = coordOf(oldP), newCoord = coordOf(p);
+    if ((oldCoord && oldCoord.lat) !== (newCoord && newCoord.lat) || (oldCoord && oldCoord.lng) !== (newCoord && newCoord.lng)) {
+      changed.push(newCoord ? `经纬度：${newCoord.lat.toFixed(6)}, ${newCoord.lng.toFixed(6)}` : '经纬度：已清空');
+    }
+    const oldPh = (oldP.photos || []).length, newPh = (p.photos || []).length;
+    if (newPh !== oldPh) changed.push(`施工照片：${oldPh}→${newPh} 张`);
+    const oldAd = acceptDocsOf(oldP).length, newAd = p.acceptDocs.length;
+    if (newAd !== oldAd) changed.push(`验收资料：${oldAd}→${newAd} 份`);
+    const oldPd = paymentDocsOf(oldP).length, newPd = p.paymentDocs.length;
+    if (newPd !== oldPd) changed.push(`付款材料：${oldPd}→${newPd} 份`);
+    if (!changed.length) return `保存项目「${p.name}」（无字段变化）`;
+    return `编辑项目「${p.name}」：${changed.join('；')}`;
+  }
+
   async function saveForm() {
     const name = $('fldName').value.trim();
     const lat = $('fldLat').value.trim(), lng = $('fldLng').value.trim();
@@ -1599,7 +1825,8 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
       review: $('fldReview').value.trim(), registrant: $('fldRegistrant').value.trim(),
       remark: $('fldRemark').value.trim(),
       photos: state.formPhotos.slice(),
-      acceptDocs: state.formAcceptDocs.map(d => ({ name: d.name, src: d.src }))
+      acceptDocs: state.formAcceptDocs.map(d => ({ name: d.name, src: d.src })),
+      paymentDocs: state.formPaymentDocs.map(d => ({ name: d.name, src: d.src }))
     };
     const id = $('fldId').value;
     const old = id ? Store.get(id) : null;
@@ -1624,7 +1851,19 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
         }
         p.acceptDocs = docs;
       }
+      // 新增的付款材料（dataURL）上传归档到项目文件夹的「付款材料」子文件夹
+      if (p.paymentDocs.length) {
+        const pays = [];
+        for (const d of p.paymentDocs) {
+          if (/^data:/i.test(d.src)) {
+            const src = await uploadPaymentDataUrl(d.name, d.src, p);
+            pays.push({ name: d.name, src });
+          } else pays.push(d);
+        }
+        p.paymentDocs = pays;
+      }
       Store.upsert(p); closeForm(); applyFilters();
+      logActivity(describeChange(old, p));
       toast((id ? '项目已更新' : '项目已登记保存') + (hasCoord ? '' : '（未选坐标，暂不在地图显示）'));
     } catch (e) {
       toast('保存失败：本地存储空间可能已满，请减少照片数量或压缩图片');
@@ -1638,6 +1877,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     const p = Store.get(id); if (!p) return;
     if (!confirm(`确定删除项目「${p.name}」吗？此操作不可恢复。`)) return;
     Store.remove(id);
+    logActivity(`删除项目「${p.name}」${p.code ? '（' + p.code + '）' : ''}`);
     if (state.current && state.current.id === id) closeDetail();
     applyFilters(); toast('项目已删除');
   }
@@ -1937,6 +2177,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
           (res.preserved ? `，保留 ${res.preserved} 条手动调整过的位置` : '');
         if (mode === 'replace') {
           Store.replaceAll(res.projects);
+          logActivity(`表格同步（全量替换）：共 ${res.projects.length} 条${convTip}`);
           box.innerHTML = `<span style="color:var(--green)">✓ 已全量替换为 ${res.projects.length} 条项目${convTip}</span>`;
         } else {
           // 智能合并：按 code（无 code 用 name）匹配
@@ -1970,6 +2211,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
             }
           });
           Store.replaceAll(all);
+          logActivity(`表格同步（智能合并）：更新 ${updated} 条，新增 ${added} 条，共 ${all.length} 条${convTip}`);
           box.innerHTML = `<span style="color:var(--green)">✓ 合并完成：更新 ${updated} 条，新增 ${added} 条，共 ${all.length} 条${convTip}</span>`;
         }
         applyFilters();
@@ -2234,6 +2476,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
 
     $('photoFile').onchange = e => { handlePhotoFiles(e.target.files); e.target.value = ''; };
     $('acceptDocFile').onchange = e => { handleAcceptFiles(e.target.files); e.target.value = ''; };
+    $('paymentDocFile').onchange = e => { handlePaymentFiles(e.target.files); e.target.value = ''; };
     $('fldPhotoUrl').onkeydown = e => {
       if (e.key === 'Enter') { e.preventDefault(); const v = e.target.value.trim(); if (v) { addPhotoSrc(v); e.target.value = ''; } }
     };
@@ -2269,6 +2512,22 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
         if (files && files.length) handleAcceptFiles(files);
       });
     }
+    // 付款材料：拖拽上传文件
+    const pz2 = $('paymentDocsInput');
+    if (pz2) {
+      ['dragenter', 'dragover'].forEach(evt => pz2.addEventListener(evt, e => {
+        e.preventDefault(); e.stopPropagation(); pz2.classList.add('drag-over');
+      }));
+      ['dragleave', 'drop'].forEach(evt => pz2.addEventListener(evt, e => {
+        e.preventDefault(); e.stopPropagation();
+        if (evt === 'dragleave' && pz2.contains(e.relatedTarget)) return;
+        pz2.classList.remove('drag-over');
+      }));
+      pz2.addEventListener('drop', e => {
+        const files = e.dataTransfer && e.dataTransfer.files;
+        if (files && files.length) handlePaymentFiles(files);
+      });
+    }
     // 防止浏览器在区域外拖放图片时直接打开图片
     window.addEventListener('dragover', e => { if (e.dataTransfer && e.dataTransfer.types.indexOf('Files') >= 0) e.preventDefault(); });
     window.addEventListener('drop', e => { if (e.dataTransfer && e.dataTransfer.types.indexOf('Files') >= 0) e.preventDefault(); });
@@ -2279,9 +2538,11 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     $('dDelete').onclick = () => { if (state.current) deleteProject(state.current.id); };
     $('dLocate').onclick = () => {
       if (state.current) {
+        const c = coordOf(state.current);
+        if (!c) { toast('该项目未录入经纬度，无法定位（可在编辑中转换坐标）'); return; }
         closeDetail();
         if (window.__geotechSetMobileView) window.__geotechSetMobileView('map');
-        map.flyTo([+state.current.lat, +state.current.lng], 15, { duration: 0.8 });
+        map.flyTo([c.lat, c.lng], 15, { duration: 0.8 });
       }
     };
 
@@ -2340,6 +2601,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     $('importConfirm').onclick = () => {
       if (!parsedImport || !parsedImport.length) { toast('请先解析并确认数据'); return; }
       const n = Store.addMany(parsedImport);
+      logActivity(`批量导入 ${n} 个项目`);
       $('importMask').classList.remove('show'); applyFilters(); toast(`已导入 ${n} 个项目`);
     };
     // 上传 CSV 文件
@@ -2362,16 +2624,32 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     window.__locateRow = locateRow;
     window.__rmPhoto = i => { state.formPhotos.splice(i,1); renderFormPhotos(); };
     window.__rmAcceptDocForm = i => { state.formAcceptDocs.splice(i, 1); renderFormAcceptDocs(); };
+    window.__rmPaymentDocForm = i => { state.formPaymentDocs.splice(i, 1); renderFormPaymentDocs(); };
     window.__rmAcceptDoc = i => {
       if (!state.current) return;
       const p = Store.get(state.current.id); if (!p) return;
       const list = acceptDocsOf(p);
       if (!confirm('确定移除验收资料「' + (list[i] ? list[i].name : '') + '」吗？（仅从项目记录中移除）')) return;
+      const removed = list[i];
       list.splice(i, 1);
       p.acceptDocs = list;
       Store.upsert(p);
+      logActivity(`移除验收资料「${p.name}」：${removed ? removed.name : ''}`);
       openDetail(p.id);
       toast('已移除验收资料');
+    };
+    window.__rmPaymentDoc = i => {
+      if (!state.current) return;
+      const p = Store.get(state.current.id); if (!p) return;
+      const list = paymentDocsOf(p);
+      if (!confirm('确定移除付款材料「' + (list[i] ? list[i].name : '') + '」吗？（仅从项目记录中移除）')) return;
+      const removed = list[i];
+      list.splice(i, 1);
+      p.paymentDocs = list;
+      Store.upsert(p);
+      logActivity(`移除付款材料「${p.name}」：${removed ? removed.name : ''}`);
+      openDetail(p.id);
+      toast('已移除付款材料');
     };
     window.__zoom = zoom;
     window.__addPhoto = addPhotoSrc; // 供自动化/调试直接注入照片

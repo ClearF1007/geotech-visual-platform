@@ -14,7 +14,6 @@
   <div class="login-card">
     <div class="login-logo">🏗</div>
     <h1>岩土设计可视化平台</h1>
-    <p class="login-sub">瑞源控股 · 岩土设计历史项目归档</p>
     <div class="login-field">
       <label for="loginUser">姓名</label>
       <input id="loginUser" type="text" placeholder="请输入设计人姓名" autocomplete="username">
@@ -25,7 +24,6 @@
     </div>
     <div class="login-err" id="loginErr"></div>
     <button class="login-btn" id="loginBtn" type="button">登 录</button>
-    <p class="login-tip">账号为设计人姓名，默认密码 123<br>人员名单可在服务器「允许登录人员.xlsx」中维护</p>
   </div>
 </div>
 
@@ -136,7 +134,8 @@
     </div>
 
     <div class="side-note">
-      💡 点击地图标记或表格<b>项目名称</b>查看详情；<b>双击表格任意行</b>可在地图定位。拖动侧栏与地图之间的分隔条可调整宽度。
+      💡 点击地图标记或表格<b>项目名称</b>查看详情；<b>双击表格任意行</b>可在地图定位。拖动侧栏与地图之间的分隔条可调整宽度。<br>
+      未输入坐标的项目不在地图打点，清单中整行浅灰并带灰色定位图标；未筛选时清单按最近更新时间排序。
     </div>
   </aside>
 
@@ -309,7 +308,7 @@
           <label>工程类型</label>
           <select class="field" id="fldProjType">
             <option value="">请选择</option>
-            <option>地灾</option><option>基坑</option><option>边坡</option><option>挡墙</option><option>其它</option>
+            <option>地灾</option><option>基坑</option><option>边坡</option><option>挡墙</option><option>其他</option>
           </select>
         </div>
         <div class="fg">
@@ -416,6 +415,12 @@
           <small>验收状态为「是」时，保存后会在该项目文件夹下生成「验收资料」子文件夹；可上传验收报告、图片等文件，也可以把文件拖进下方区域。</small>
           <div class="photos-input accept-input" id="acceptDocsInput" title="把文件拖到这里即可添加"></div>
           <input type="file" id="acceptDocFile" multiple style="display:none">
+        </div>
+        <div class="fg full">
+          <label>付款材料 <span class="opt">文件或照片</span></label>
+          <small>有付款材料时，会在该项目文件夹下生成「付款材料」子文件夹；可上传付款凭证、发票、合同等文件或照片，也可以把文件拖进下方区域。</small>
+          <div class="photos-input accept-input payment-input" id="paymentDocsInput" title="把文件拖到这里即可添加"></div>
+          <input type="file" id="paymentDocFile" multiple style="display:none">
         </div>
         <div class="fg full">
           <label>备注</label>
