@@ -81,13 +81,34 @@
     </div>
 
     <div class="filter-group">
-      <label>支护形式</label>
-      <div class="chips" id="fSupport"></div>
+      <div class="dd" id="ddSupport">
+        <button class="dd-btn" type="button" aria-expanded="false">
+          <span class="dd-name">支护形式</span>
+          <span class="dd-sum">全部</span>
+          <span class="dd-caret">▾</span>
+        </button>
+        <div class="dd-panel">
+          <div id="fSupport">
+            <div class="dd-sub">基坑</div>
+            <div class="chips" id="fSupportBase"></div>
+            <div class="dd-sub">边坡</div>
+            <div class="chips" id="fSupportSlope"></div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <div class="filter-group">
-      <label>止水形式</label>
-      <div class="chips" id="fWaterstop"></div>
+      <div class="dd" id="ddWaterstop">
+        <button class="dd-btn" type="button" aria-expanded="false">
+          <span class="dd-name">止水形式</span>
+          <span class="dd-sum">全部</span>
+          <span class="dd-caret">▾</span>
+        </button>
+        <div class="dd-panel">
+          <div class="chips" id="fWaterstop"></div>
+        </div>
+      </div>
     </div>
 
     <div class="filter-group">
@@ -114,8 +135,16 @@
     </div>
 
     <div class="filter-group">
-      <label>项目名称年份 <span class="opt">自动识别名称中的年份</span></label>
-      <div class="chips" id="fNameYear"></div>
+      <div class="dd" id="ddNameYear">
+        <button class="dd-btn" type="button" aria-expanded="false" title="自动识别项目名称中的年份">
+          <span class="dd-name">项目名称年份</span>
+          <span class="dd-sum">全部</span>
+          <span class="dd-caret">▾</span>
+        </button>
+        <div class="dd-panel">
+          <div class="chips" id="fNameYear"></div>
+        </div>
+      </div>
     </div>
 
     <div class="filter-group">

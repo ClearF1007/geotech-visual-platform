@@ -94,6 +94,27 @@ a{color:var(--blue);text-decoration:none}
 }
 .chip:hover{border-color:#b9c6d6}
 .chip.on{background:var(--blue-soft);border-color:var(--blue);color:var(--blue);font-weight:600}
+/* 按钮下拉筛选（支护形式 / 止水形式 / 项目名称年份） */
+.dd{position:relative}
+.dd-btn{
+  width:100%;display:flex;align-items:center;gap:8px;padding:8px 11px;text-align:left;
+  border:1px solid var(--line);border-radius:8px;background:#fff;color:#48586b;
+  font-size:12.5px;font-weight:600;cursor:pointer;transition:.12s;font-family:inherit
+}
+.dd-btn:hover{border-color:#b9c6d6}
+.dd.open .dd-btn{border-color:var(--blue);box-shadow:0 0 0 3px rgba(47,111,237,.1)}
+.dd-name{flex-shrink:0}
+.dd-sum{margin-left:auto;font-weight:400;font-size:11.5px;color:var(--muted);white-space:nowrap}
+.dd.has-val .dd-sum{color:var(--blue);font-weight:600}
+.dd-caret{font-size:10px;color:var(--muted);transition:transform .15s;flex-shrink:0}
+.dd.open .dd-caret{transform:rotate(180deg)}
+.dd-panel{
+  display:none;margin-top:7px;padding:10px;border:1px solid var(--line);border-radius:9px;
+  background:#f8fafd;max-height:280px;overflow-y:auto
+}
+.dd.open .dd-panel{display:block}
+.dd-sub{font-size:11px;font-weight:600;color:var(--muted);margin:2px 0 6px}
+.dd-sub:not(:first-child){margin-top:12px}
 .row-2{display:flex;gap:8px}
 .field{
   width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;

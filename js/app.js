@@ -213,12 +213,11 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
   }
 
   function initFilters() {
-    // 支护形式：带类别前缀，可区分基坑/边坡同名的“其他”
-    const supportChips = [];
-    Object.keys(SUPPORT_GROUPS).forEach(cat => {
-      SUPPORT_GROUPS[cat].forEach(name => supportChips.push({ label: cat + '·' + name, value: cat + ':' + name }));
-    });
-    buildChips('fSupport', supportChips, 'support');
+    // 支护形式：按钮下拉，按基坑/边坡分组，可多选
+    const baseChips = SUPPORT_GROUPS['基坑'].map(name => ({ label: name, value: '基坑:' + name }));
+    const slopeChips = SUPPORT_GROUPS['边坡'].map(name => ({ label: name, value: '边坡:' + name }));
+    buildChips('fSupportBase', baseChips, 'support');
+    buildChips('fSupportSlope', slopeChips, 'support');
     buildChips('fWaterstop', WATERSTOP_OPTS, 'waterstop');
     buildChips('fLevel', LEVEL_OPTS, 'level');
     buildChips('fProjType', PROJTYPE_OPTS, 'projType');
@@ -233,7 +232,44 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     $('fYearFrom').oninput = e => { filters.yearFrom = e.target.value ? +e.target.value : null; applyFilters(); };
     $('fYearTo').oninput = e => { filters.yearTo = e.target.value ? +e.target.value : null; applyFilters(); };
     $('btnReset').onclick = resetFilters;
+    initDropdowns();
     rebuildNameYearChips();
+  }
+
+  /* ---------- 侧栏下拉筛选（支护形式 / 止水形式 / 项目名称年份） ---------- */
+  function initDropdowns() {
+    const dds = Array.from(document.querySelectorAll('.sidebar .dd'));
+    if (!dds.length) return;
+    const closeAll = except => dds.forEach(o => {
+      if (o === except) return;
+      o.classList.remove('open');
+      const b = o.querySelector('.dd-btn'); if (b) b.setAttribute('aria-expanded', 'false');
+    });
+    dds.forEach(dd => {
+      const btn = dd.querySelector('.dd-btn');
+      if (!btn) return;
+      btn.onclick = e => {
+        e.stopPropagation();
+        const willOpen = !dd.classList.contains('open');
+        closeAll(dd);
+        dd.classList.toggle('open', willOpen);
+        btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+        if (willOpen) setTimeout(() => { try { dd.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (err) {} }, 30);
+      };
+    });
+    document.addEventListener('click', e => { if (!e.target.closest('.sidebar .dd')) closeAll(); });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAll(); });
+    updateDdSummaries();
+  }
+  function updateDdSummaries() {
+    const map = { ddSupport: 'support', ddWaterstop: 'waterstop', ddNameYear: 'nameYear' };
+    Object.keys(map).forEach(id => {
+      const dd = $(id); if (!dd) return;
+      const n = filters[map[id]] ? filters[map[id]].size : 0;
+      const sum = dd.querySelector('.dd-sum');
+      if (sum) sum.textContent = n ? `已选 ${n} 项` : '全部';
+      dd.classList.toggle('has-val', n > 0);
+    });
   }
 
   // 从项目名称中提取年份（2023/2024/2025 等），优先名称，其次编号、设计日期
@@ -262,6 +298,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
         el.classList.toggle('on'); applyFilters();
       };
     });
+    updateDdSummaries();
   }
 
   function resetFilters() {
@@ -815,6 +852,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
       const box = $(id); if (!box) return;
       box.querySelectorAll('.chip').forEach(el => el.classList.toggle('on', filters[mapIds[id]].has(el.dataset.val)));
     });
+    updateDdSummaries();
   }
   function initLegend() {
     renderLegend();
