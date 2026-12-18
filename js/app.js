@@ -1860,7 +1860,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
       b.className = 'sync-badge sync-' + s;
       b.textContent = icon + ' ' + msg;
       b.title = s === 'static' ? '静态版：数据仅保存在你自己的浏览器本地，不同设备间不共享' :
-        (s === 'offline' || s === 'error') ? '照片/数据仅存本机浏览器。点击重试连接归档服务（需先启动 启动服务.bat）' : msg;
+        (s === 'offline' || s === 'error') ? '照片/数据仅存本机浏览器。点击重试连接归档服务' : msg;
     });
     $('syncBadge').onclick = () => { toast(Store.SERVER_MODE ? '正在重试连接归档服务…' : '静态版：无需连接服务器，数据存本机浏览器'); };
 
