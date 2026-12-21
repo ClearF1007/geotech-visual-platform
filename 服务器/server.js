@@ -15,9 +15,10 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const zlib = require('zlib');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 
 const PORT = process.env.PORT || 8090;
+const IS_HELPER = process.env.DESIGN_HELPER === '1';   // 以当前用户身份运行的共享访问辅助服务
 const ROOT = __dirname;                       // 服务器目录
 const SITE_ROOT = path.resolve(ROOT, '..');   // 前端站点根目录（上一级）
 const DATA_DIR = path.join(ROOT, 'data');
@@ -389,31 +390,78 @@ function migrateArchiveByYear() {
 }
 
 // ---------- 设计成果目录索引：共享盘遍历很慢(4万+条目)，缓存后秒级搜索 ----------
-function designIndex() {
+// 缓存格式 { ts, dirs }（旧版纯数组自动兼容）；TTL 内直接用内存缓存，过期时先返回旧数据并后台异步刷新，
+// 这样新增的项目文件夹过几分钟就能搜到，又不会阻塞搜索请求。
+const DESIGN_TTL = 5 * 60 * 1000;
+let _designMem = null;
+let _designRefreshing = false;
+
+function readDesignCache() {
+  if (_designMem) return _designMem;
   try {
-    const cached = JSON.parse(fs.readFileSync(DESIGN_INDEX, 'utf8'));
-    if (cached && cached.length > 100) return cached;
-  } catch (e) { /* 无缓存则重建 */ }
+    const raw = JSON.parse(fs.readFileSync(DESIGN_INDEX, 'utf8'));
+    if (Array.isArray(raw)) _designMem = { ts: 0, dirs: raw };
+    else if (raw && Array.isArray(raw.dirs)) _designMem = { ts: +raw.ts || 0, dirs: raw.dirs };
+  } catch (e) { /* 无缓存 */ }
+  return _designMem;
+}
+function writeDesignCache(dirs) {
+  _designMem = { ts: Date.now(), dirs };
+  try { fs.writeFileSync(DESIGN_INDEX, JSON.stringify(_designMem), 'utf8'); } catch (e) { /* 忽略 */ }
+}
+function walkDesignSync() {
   const found = [];
   const walk = (dir, depth) => {
-    if (depth > 3) return;
+    if (depth >= 4) return;
     let entries = [];
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
     entries.forEach(e => {
-      if (!e.isDirectory() || /^\$RECYCLE\.BIN|^System Volume Information$/.test(e.name)) return;
+      if (!e.isDirectory() || /^\$RECYCLE\.BIN|^System Volume Information$/i.test(e.name)) return;
       const full = path.join(dir, e.name);
       found.push(full);
       walk(full, depth + 1);
     });
   };
   try { walk(DESIGN_ROOT, 0); } catch (e) { /* 共享不可达 */ }
-  if (found.length > 100) {
-    try { fs.writeFileSync(DESIGN_INDEX, JSON.stringify(found), 'utf8'); } catch (e) { /* 忽略 */ }
-  }
   return found;
 }
-// 辅助服务启动时后台预热索引，避免首次搜索等待
-if (process.env.DESIGN_HELPER === '1') setTimeout(() => { try { designIndex(); } catch (e) {} }, 800);
+async function walkDesignAsync() {
+  const fsp = fs.promises;
+  const found = [];
+  const walk = async (dir, depth) => {
+    if (depth >= 4) return;
+    let entries = [];
+    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch (e) { return; }
+    for (const e of entries) {
+      if (!e.isDirectory() || /^\$RECYCLE\.BIN|^System Volume Information$/i.test(e.name)) continue;
+      const full = path.join(dir, e.name);
+      found.push(full);
+      await walk(full, depth + 1);
+    }
+  };
+  try { await walk(DESIGN_ROOT, 0); } catch (e) { /* 共享不可达 */ }
+  return found;
+}
+function refreshDesignIndexAsync() {
+  if (_designRefreshing) return;
+  _designRefreshing = true;
+  walkDesignAsync()
+    .then(dirs => { if (dirs.length > 100) writeDesignCache(dirs); })
+    .catch(() => {})
+    .finally(() => { _designRefreshing = false; });
+}
+function designIndex() {
+  const c = readDesignCache();
+  if (c && c.dirs.length > 100) {
+    if (Date.now() - c.ts > DESIGN_TTL) refreshDesignIndexAsync();   // 过期：后台刷新，本次仍返回旧缓存
+    return c.dirs;
+  }
+  const dirs = walkDesignSync();                                    // 无缓存：同步建一次
+  if (dirs.length > 100) writeDesignCache(dirs);
+  return dirs;
+}
+// 辅助服务启动时后台异步预热（不阻塞请求）
+if (IS_HELPER) setTimeout(() => { try { designIndex(); } catch (e) {} }, 800);
 
 // ---------- HTTP 服务 ----------
 const MIME = {
@@ -495,11 +543,20 @@ const server = http.createServer((req, res) => {
   if (p === '/api/payment-upload' && req.method === 'POST') return handleDocUpload(req, res, '付款材料');
   if (p === '/api/design-upload' && req.method === 'POST') return handleDocUpload(req, res, '设计成果');
   // 设计成果：共享目录在用户会话中才可见，优先转发给以当前用户身份运行的辅助服务(8091)
+  // 辅助服务自身(IS_HELPER)直接本地处理，避免转发给自己
+  let _helperLaunchAt = 0;
+  const launchHelper = () => {
+    const now = Date.now();
+    if (now - _helperLaunchAt < 60000) return;   // 1 分钟内不重复拉起
+    _helperLaunchAt = now;
+    const schtasks = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'schtasks.exe');
+    try { execFile(schtasks, ['/Run', '/TN', 'GeotechDesignHelper'], () => {}); } catch (e) { /* 忽略 */ }
+  };
   const helperPath = url.pathname + (url.search || '');
-  const proxyToHelper = (method, sendBody) => new Promise(resolve => {
+  const proxyOnce = (method, sendBody) => new Promise(resolve => {
     let done = false;
     const finish = ok => { if (!done) { done = true; resolve(ok); } };
-    const timer = setTimeout(() => finish(false), 20000);
+    const timer = setTimeout(() => finish(false), 15000);
     const hr = http.request({ host: '127.0.0.1', port: 8091, path: helperPath, method,
       headers: sendBody ? { 'Content-Type': 'application/json' } : {} }, hres => {
       let buf = '';
@@ -518,64 +575,135 @@ const server = http.createServer((req, res) => {
     if (sendBody) hr.write(sendBody);
     hr.end();
   });
+  const proxyToHelper = async (method, sendBody) => {
+    if (await proxyOnce(method, sendBody)) return true;
+    launchHelper();                               // 辅助服务未运行：按需拉起并重试
+    for (const wait of [1200, 1800, 2500, 3000]) {
+      await new Promise(r => setTimeout(r, wait));
+      if (await proxyOnce(method, sendBody)) return true;
+    }
+    return false;
+  };
   if (p === '/api/design-search' && req.method === 'GET') {
-    proxyToHelper('GET', null).then(ok => { if (!ok) designSearchLocal(req, res, url); });
+    if (IS_HELPER) { designSearchLocal(req, res, url); return; }
+    // 共享盘只在当前用户会话中可见；辅助服务未就绪时不要用 SYSTEM 身份返回空列表误导用户
+    proxyToHelper('GET', null).then(ok => { if (!ok) json(res, 503, { ok: false, error: '共享目录服务正在启动，请稍后重试' }); });
     return;
   }
-  // 设计成果：在网络共享 \\Sj-13\F 中按项目编号搜索文件夹（本地兜底，仅当前用户有权限时有效）
-  // 编号/设计人归一化：忽略大小写、横杠、空格等，便于 S2025-002 / 2025-002 / S2025002 互换
+  // 设计成果搜索：按「项目编号 + 设计人 + 项目名称」模糊匹配，按相关度排序，至少给出 5 个候选路径
+  // 归一化：忽略大小写、横杠、空格等，便于 S2025-002 / 2025-002 / S2025002 互换
   function normDesignText(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g, ''); }
   // 一级文件夹：\\Sj-13\F 之后的第一段（如 01邵尉 / 01.高君义-设计）
   function topSegmentOf(d) {
     const rel = String(d).replace(/^\\\\Sj-13\\F\\?/i, '').replace(/^\\\\/i, '');
     return rel.split('\\')[0] || '';
   }
+  function bigramsOf(s) {
+    const out = [];
+    for (let i = 0; i < s.length - 1; i++) out.push(s.slice(i, i + 2));
+    return out;
+  }
+  function designSim(a, b) {
+    if (!a || !b) return 0;
+    const ga = bigramsOf(a), gb = new Set(bigramsOf(b));
+    if (!ga.length || !gb.size) return 0;
+    let c = 0; ga.forEach(g => { if (gb.has(g)) c++; });
+    return c / ga.length;
+  }
   function designSearchLocal(req, res, url) {
     const code = String(url.searchParams.get('code') || '').trim();
     const designer = String(url.searchParams.get('designer') || '').trim();
-    if (!code && !designer) return json(res, 400, { ok: false, error: '请输入项目编号或设计人' });
-    // 安全：仅允许字母数字与常见编号符号、中文，避免路径注入
-    const safe = /^[A-Za-z0-9\-_.\u4e00-\u9fa5]{1,40}$/;
-    if ((code && !safe.test(code)) || (designer && !safe.test(designer)))
+    const name = String(url.searchParams.get('name') || '').trim();
+    if (!code && !designer && !name) return json(res, 400, { ok: false, error: '请输入项目编号、设计人或项目名称' });
+    // 安全：允许字母数字、中文、常见编号符号与括号，避免路径注入
+    const safe = /^[A-Za-z0-9\-_.\u4e00-\u9fa5（）()【】\s]{1,60}$/;
+    if ((code && !safe.test(code)) || (designer && !safe.test(designer)) || (name && !safe.test(name)))
       return json(res, 400, { ok: false, error: '查询条件包含非法字符' });
     const all = designIndex();
-    const cN = normDesignText(code);
-    const dN = normDesignText(designer);
+    const cN = normDesignText(code), dN = normDesignText(designer), nN = normDesignText(name);
     const digits = String(code || '').replace(/[^0-9]/g, '');
-    const scoreOf = d => {
+    const nameGrams = bigramsOf(nN);
+    const scored = [];
+    for (const d of all) {
+      const depth = String(d).replace(/^\\\\Sj-13\\F\\?/i, '').split('\\').length;
+      if (depth <= 2) continue;                       // 跳过设计人/年度等中间目录
       const base = path.basename(d);
-      const top = topSegmentOf(d);
-      const bN = normDesignText(base), tN = normDesignText(top);
-      let s = 0;
+      const bN = normDesignText(base);
+      const tN = normDesignText(topSegmentOf(d));
+      const relN = normDesignText(d.slice(DESIGN_ROOT.length));
+      let s = 0, hit = false;
       if (cN) {
-        if (bN.indexOf(cN) >= 0) s += 100;
-        else if (digits.length >= 4 && bN.indexOf(digits) >= 0) s += 60;
-        else return -1;
+        if (bN === cN) { s += 150; hit = true; }
+        else if (bN.indexOf(cN) === 0) { s += 130; hit = true; }
+        else if (bN.indexOf(cN) >= 0) { s += 110; hit = true; }
+        else if (digits.length >= 4 && bN.indexOf(digits) >= 0) { s += 75; hit = true; }
+        else if (digits.length >= 4 && relN.indexOf(digits) >= 0) { s += 40; hit = true; }
       }
       if (dN) {
-        if (tN.indexOf(dN) >= 0 || dN.indexOf(tN) >= 0) s += 50;
-        else if (normDesignText(d).indexOf(dN) >= 0) s += 10;
-        else return -1;
+        if (tN.indexOf(dN) >= 0 || (tN && dN.indexOf(tN) >= 0)) { s += 60; hit = true; }
+        else if (relN.indexOf(dN) >= 0) { s += 25; hit = true; }
       }
-      return s;
-    };
-    const found = all.map(d => ({ d, s: scoreOf(d) })).filter(x => x.s >= 0)
-      .sort((a, b) => b.s - a.s).slice(0, 40).map(x => x.d);
-    return json(res, 200, { ok: true, code, designer, root: DESIGN_ROOT, dirs: found, cached: all.length > 0 });
+      if (nN) {
+        if (bN.indexOf(nN) >= 0) { s += 100; hit = true; }
+        else if (nameGrams.length) {
+          let c = 0;
+          for (const g of nameGrams) if (bN.indexOf(g) >= 0) c++;
+          const ratio = c / nameGrams.length;
+          if (ratio >= 0.3) { s += Math.round(ratio * 80); hit = true; }
+        }
+        if (!hit && relN.indexOf(nN) >= 0) { s += 45; hit = true; }
+      }
+      if (hit) scored.push({ d, s, bN });
+    }
+    scored.sort((a, b) => b.s - a.s || a.d.length - b.d.length);
+    // 只保留“像项目文件夹”或编号/名称强匹配的目录，并剔除已命中项目的子目录
+    const kept = [];
+    for (const x of scored) {
+      const isProject = /(?:^|[^0-9])20\d{2}[-_]\d{3}/.test(path.basename(x.d));
+      const strong = (cN && x.bN.indexOf(cN) >= 0) || (nN && x.bN.indexOf(nN) >= 0);
+      if (!isProject && !strong) continue;
+      if (kept.some(k => x.d.length > k.d.length && x.d.toLowerCase().indexOf(k.d.toLowerCase() + '\\') === 0)) continue;
+      if (x.s < 100 && kept.length >= 5) break;      // 已有 5 条强候选时不再追加弱候选
+      kept.push(x);
+      if (kept.length >= 20) break;
+    }
+    const dirs = kept.map(x => x.d);
+    // 候选不足 5 条时，按名称/编号相似度补足，保证至少 5 个可选路径
+    if (dirs.length < 5 && all.length) {
+      const key = nN || cN || dN;
+      const rest = all.filter(d => {
+        if (dirs.indexOf(d) >= 0) return false;
+        if (dirs.some(p => d.length > p.length && d.toLowerCase().indexOf(p.toLowerCase() + '\\') === 0)) return false;
+        const depth = String(d).replace(/^\\\\Sj-13\\F\\?/i, '').split('\\').length;
+        return depth >= 3;
+      }).map(d => ({ d, sim: designSim(key, normDesignText(path.basename(d))) }))
+        .sort((a, b) => b.sim - a.sim || a.d.length - b.d.length);
+      for (const r of rest.slice(0, 5 - dirs.length)) dirs.push(r.d);
+    }
+    return json(res, 200, { ok: true, code, designer, name, root: DESIGN_ROOT, dirs, cached: all.length > 0 });
   }
-  // 设计成果：在服务器上打开共享文件夹（供同一台机器/远程桌面使用）
+  // 设计成果：在当前用户会话中直接打开共享文件夹
   if (p === '/api/open-folder' && req.method === 'POST') {
     let body = '';
     req.on('data', c => { body += c; if (body.length > 8192) req.destroy(); });
     req.on('end', () => {
-      proxyToHelper('POST', body).then(ok => { if (!ok) openFolderLocal(body); });
+      if (IS_HELPER) { openFolderLocal(body); return; }
+      // 必须由用户会话中的辅助服务打开资源管理器（SYSTEM 会话里打开的窗口用户看不到）
+      proxyToHelper('POST', body).then(ok => { if (!ok) json(res, 503, { ok: false, error: '共享目录服务正在启动，请稍后重试' }); });
     });
     function openFolderLocal(body) {
       try {
         const o = JSON.parse(body || '{}');
         const folder = String(o.folder || '').trim();
-        if (!folder.startsWith(DESIGN_ROOT)) return json(res, 400, { ok: false, error: '路径不在设计成果共享根目录内' });
-        execFile('explorer.exe', [folder], err => json(res, err ? 500 : 200, { ok: !err, error: err && err.message }));
+        if (!folder || folder.toLowerCase().indexOf(DESIGN_ROOT.toLowerCase()) !== 0)
+          return json(res, 400, { ok: false, error: '路径不在设计成果共享根目录内' });
+        try { if (!fs.statSync(folder).isDirectory()) return json(res, 404, { ok: false, error: '文件夹不存在' }); }
+        catch (e) { return json(res, 404, { ok: false, error: '文件夹不存在或无法访问' }); }
+        // 直接打开资源管理器进入该文件夹；explorer.exe 打开后退出码常为 1，不能据此判成败
+        const child = spawn('explorer.exe', [folder], { detached: true, stdio: 'ignore' });
+        child.on('error', () => {});
+        child.unref();
+        return json(res, 200, { ok: true });
       } catch (e) { json(res, 400, { ok: false, error: e.message }); }
     }
     return;

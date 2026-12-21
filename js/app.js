@@ -738,17 +738,18 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
    * 内置图幅来自「E:\冯秋华\3 个人资料\地质图\最新\」，已压缩为 web 尺寸。
    * 自定义图幅存 localStorage（geotech_custom_geomaps），含 dataURL + 四角经纬度。
    */
+  // 各图幅 bounds 由内图廓四角经纬度注记 + 内图廓像素位置反算（整图含图例/说明区）
   const BUILTIN_GEO_MAPS = [
     { id: 'lingshanwei', name: '灵山卫幅·南庄幅', file: 'img/geology/lingshanwei.jpg', bounds: [[35.775312, 119.898611], [36.023270, 120.345139]], note: '1998–2000 山东省地调院' },
-    { id: 'huangdao',    name: '黄岛幅',          file: 'img/geology/huangdao.jpg',    bounds: [[35.840000, 119.950000], [36.090000, 120.420000]], note: 'J51E021004 1:5万' },
-    { id: 'jiaozhou',    name: '胶州幅',          file: 'img/geology/jiaozhou.jpg',    bounds: [[36.160000, 119.830000], [36.410000, 120.280000]], note: 'J51E021002 1:5万' },
-    { id: 'jianan',      name: '胶南幅',          file: 'img/geology/jianan.jpg',      bounds: [[35.760000, 119.780000], [36.010000, 120.230000]], note: 'J50E021004 1:5万' },
-    { id: 'poli',        name: '泊里·灵山岛幅',   file: 'img/geology/poli.jpg',        bounds: [[35.530000, 119.630000], [35.780000, 120.080000]], note: 'J51E002004 1:5万' },
-    { id: 'qingdao',     name: '青岛幅',          file: 'img/geology/qingdao.jpg',     bounds: [[35.950000, 120.160000], [36.200000, 120.610000]], note: 'J51E002 1:25万' },
-    { id: 'cangkou',     name: '沧口幅',          file: 'img/geology/cangkou.jpg',     bounds: [[36.060000, 120.180000], [36.310000, 120.630000]], note: 'J51E021002 1:5万' },
-    { id: 'wangtai',     name: '王台幅',          file: 'img/geology/wangtai.jpg',     bounds: [[36.180000, 119.880000], [36.430000, 120.330000]], note: 'J51E004034 1:5万' },
-    { id: 'wanggezhuang',name: '王哥庄·沙子口幅', file: 'img/geology/wanggezhuang.jpg',bounds: [[36.030000, 120.380000], [36.280000, 120.830000]], note: 'J51E003024 1:5万' },
-    { id: 'quansheng',   name: '全省构造图',      file: 'img/geology/quansheng.jpg',   bounds: [[34.380000, 114.780000], [38.400000, 122.720000]], note: '山东省构造体系图' }
+    { id: 'huangdao',    name: '黄岛幅',          file: 'img/geology/huangdao.jpg',    bounds: [[35.934576, 119.910424], [36.183312, 120.329492]], note: '120°00′–120°15′E，36°00′–36°10′N' },
+    { id: 'jiaozhou',    name: '胶州幅',          file: 'img/geology/jiaozhou.jpg',    bounds: [[36.104621, 119.883929], [36.367230, 120.352313]], note: '120°00′–120°15′E，36°10′–36°20′N' },
+    { id: 'jianan',      name: '胶南幅',          file: 'img/geology/jianan.jpg',      bounds: [[35.757555, 119.657624], [36.025823, 120.102810]], note: '119°45′–120°00′E，35°50′–36°00′N' },
+    { id: 'poli',        name: '泊里·灵山岛幅',   file: 'img/geology/poli.jpg',        bounds: [[35.595706, 119.652642], [35.865235, 120.131206]], note: '119°45′–120°03′E，35°40′–35°50′N' },
+    { id: 'qingdao',     name: '青岛幅',          file: 'img/geology/qingdao.jpg',     bounds: [[35.948280, 120.136272], [36.195490, 120.598699]], note: '120°15′–120°30′E，36°00′–36°10′N' },
+    { id: 'cangkou',     name: '沧口幅',          file: 'img/geology/cangkou.jpg',     bounds: [[36.101153, 120.131309], [36.366502, 120.600792]], note: '120°15′–120°30′E，36°10′–36°20′N' },
+    { id: 'wangtai',     name: '王台幅',          file: 'img/geology/wangtai.jpg',     bounds: [[35.927552, 119.621918], [36.220368, 120.102977]], note: '119°45′–120°00′E，36°00′–36°10′N' },
+    { id: 'wanggezhuang',name: '王哥庄·沙子口幅', file: 'img/geology/wanggezhuang.jpg',bounds: [[35.988143, 120.492036], [36.354776, 120.790692]], note: '120°30′–120°45′E，36°05′–36°20′N' },
+    { id: 'quansheng',   name: '全省构造图',      file: 'img/geology/quansheng.jpg',   bounds: [[33.946667, 114.713223], [39.012613, 123.370646]], note: '115°00′–123°00′E，34°40′–38°40′N（等角圆锥投影，近似套合）' }
   ];
   const CUSTOM_GEO_KEY = 'geotech_custom_geomaps';
   function loadCustomGeoMaps() {
@@ -877,6 +878,19 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     if (!addBtn || !mask) return;
     const fileInput = $('geoAddFile'), nameInput = $('geoAddName'), preview = $('geoAddPreview'), hint = $('geoAddHint');
     let pickedDataUrl = null;
+    const DMS_KEYS = ['West', 'East', 'South', 'North'];
+    // 读取度分秒输入：分/秒留空按 0；只填「度」时按十进制度解析
+    const dmsVal = key => {
+      const d = $('geoAdd' + key + 'D'), m = $('geoAdd' + key + 'M'), s = $('geoAdd' + key + 'S');
+      const dv = d ? d.value.trim() : '', mv = m ? m.value.trim() : '', sv = s ? s.value.trim() : '';
+      if (dv === '') return NaN;
+      const dn = parseFloat(dv);
+      if (!isFinite(dn) || dn < 0) return NaN;
+      if (mv === '' && sv === '') return dn;
+      const mn = mv === '' ? 0 : parseFloat(mv), sn = sv === '' ? 0 : parseFloat(sv);
+      if (!isFinite(mn) || !isFinite(sn) || mn < 0 || mn >= 60 || sn < 0 || sn >= 60) return NaN;
+      return dn + mn / 60 + sn / 3600;
+    };
     addBtn.onclick = () => {
       mask.classList.add('show');
       pickedDataUrl = null;
@@ -884,7 +898,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
       if (nameInput) nameInput.value = '';
       if (preview) preview.innerHTML = '';
       if (hint) hint.textContent = '';
-      ['West','East','South','North'].forEach(k => { const el = $('geoAdd' + k); if (el) el.value = ''; });
+      DMS_KEYS.forEach(k => ['D', 'M', 'S'].forEach(u => { const el = $('geoAdd' + k + u); if (el) el.value = ''; }));
     };
     $('geoAddCancel').onclick = () => mask.classList.remove('show');
     $('geoAddClose').onclick = () => mask.classList.remove('show');
@@ -900,10 +914,9 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
       if (nameInput && !nameInput.value) nameInput.value = f.name.replace(/\.[^.]+$/, '');
     };
     $('geoAddOk').onclick = () => {
-      const west = parseFloat($('geoAddWest').value), east = parseFloat($('geoAddEast').value);
-      const south = parseFloat($('geoAddSouth').value), north = parseFloat($('geoAddNorth').value);
+      const west = dmsVal('West'), east = dmsVal('East'), south = dmsVal('South'), north = dmsVal('North');
       if (!pickedDataUrl) { if (hint) hint.textContent = '请先选择图片文件'; return; }
-      if (![west,east,south,north].every(v => isFinite(v))) { if (hint) hint.textContent = '请填写完整的四角经纬度'; return; }
+      if (![west, east, south, north].every(v => isFinite(v))) { if (hint) hint.textContent = '请填写完整的四角经纬度（度/分/秒，分和秒须在 0–59 之间）'; return; }
       if (west >= east || south >= north) { if (hint) hint.textContent = '经度：西<东；纬度：南<北'; return; }
       if (west < 114 || east > 123 || south < 33 || north > 39) { if (hint) hint.textContent = '经纬度超出山东范围（经度114–123，纬度33–39）'; return; }
       const custom = loadCustomGeoMaps();
@@ -1820,19 +1833,20 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
 
   /* ---------- 设计成果：网络共享 \\Sj-13\F 搜索与打开 ---------- */
   const DESIGN_ROOT = '\\\\Sj-13\\F';
-  async function searchDesignFolders(code, designer, boxId) {
+  async function searchDesignFolders(code, designer, name, boxId) {
     const box = $(boxId); if (!box) return;
     const q = String(code || '').trim();
     const d = String(designer || '').trim();
-    if (!q && !d) { box.innerHTML = '<div class="hint-inline">请输入项目编号或设计人后搜索。</div>'; return; }
+    const n = String(name || '').trim();
+    if (!q && !d && !n) { box.innerHTML = '<div class="hint-inline">请输入项目编号、设计人或项目名称后搜索。</div>'; return; }
     box.innerHTML = '<div class="hint-inline">正在搜索共享文件夹…</div>';
     try {
-      const resp = await fetch(`${API_ORIGIN}/api/design-search?code=${encodeURIComponent(q)}&designer=${encodeURIComponent(d)}`);
+      const resp = await fetch(`${API_ORIGIN}/api/design-search?code=${encodeURIComponent(q)}&designer=${encodeURIComponent(d)}&name=${encodeURIComponent(n)}`);
       const j = await resp.json();
       if (!j.ok) throw new Error(j.error || '搜索失败');
       if (!j.dirs.length) { box.innerHTML = '<div class="hint-inline">未找到匹配文件夹，可直接复制路径到文件资源管理器打开。</div>'; return; }
-      box.innerHTML = j.dirs.map((d, i) =>
-        `<div class="design-dir"><span title="${esc(d)}">${esc(d)}</span><button type="button" data-path="${esc(d)}" class="dd-open">打开</button><button type="button" data-path="${esc(d)}" class="dd-copy">复制</button></div>`
+      box.innerHTML = `<div class="hint-inline">共 ${j.dirs.length} 个候选路径（按相关度排序），点击「打开」直接进入文件夹。</div>` + j.dirs.map(p =>
+        `<div class="design-dir"><span title="${esc(p)}">${esc(p)}</span><button type="button" data-path="${esc(p)}" class="dd-open">打开</button><button type="button" data-path="${esc(p)}" class="dd-copy">复制</button></div>`
       ).join('');
       box.querySelectorAll('.dd-open').forEach(b => b.onclick = () => openDesignFolder(b.dataset.path));
       box.querySelectorAll('.dd-copy').forEach(b => b.onclick = () => copyText(b.dataset.path));
@@ -1846,7 +1860,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder })
       });
       const j = await resp.json();
-      if (j.ok) toast('已在服务器打开文件夹');
+      if (j.ok) toast('已打开文件夹：' + folder);
       else toast('打开失败：' + (j.error || '未知错误'));
     } catch (e) { toast('无法连接归档服务，请复制路径后手动打开'); }
   }
@@ -1863,13 +1877,15 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
   function designSearchHtml(p, idSuffix) {
     const code = String((p && p.code) || '');
     const designer = String((p && p.designer) || '');
+    const name = String((p && p.name) || '');
     return `<div class="design-search">
       <input class="field" id="designCode_${idSuffix}" value="${esc(code)}" placeholder="项目编号，如 S2025-002">
       <input class="field" id="designDesigner_${idSuffix}" value="${esc(designer)}" placeholder="设计人，如 邵尉">
+      <input class="field" id="designName_${idSuffix}" value="${esc(name)}" placeholder="项目名称，如 团结路垃圾填埋场">
       <button class="btn btn-primary btn-sm" id="designSearch_${idSuffix}" type="button">🔍 搜索共享文件夹</button>
       <button class="btn btn-light btn-sm" id="designCopy_${idSuffix}" type="button">复制路径</button>
     </div>
-    <div class="hint-inline">按「项目编号 + 设计人」模糊查找一级文件夹，如 S2025-002 + 邵尉 会定位到「01邵尉」下的 S2025-002 文件夹；“打开”会在归档服务器上打开文件资源管理器。</div>
+    <div class="hint-inline">按「项目编号 + 设计人 + 项目名称」模糊查找，至少列出 5 个候选路径；点击「打开」直接进入该文件夹。</div>
     <div id="designDirs_${idSuffix}"></div>`;
   }
   function bindDesignSearch(p, idSuffix) {
@@ -1877,6 +1893,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     if (btn) btn.onclick = () => searchDesignFolders(
       $('designCode_' + idSuffix).value,
       $('designDesigner_' + idSuffix) ? $('designDesigner_' + idSuffix).value : '',
+      $('designName_' + idSuffix) ? $('designName_' + idSuffix).value : '',
       'designDirs_' + idSuffix
     );
     const cp = $('designCopy_' + idSuffix);

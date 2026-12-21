@@ -734,11 +734,40 @@
         <label class="fl">图幅名称</label>
         <input type="text" id="geoAddName" placeholder="如：某某幅 1:5万地质图" style="width:100%">
       </div>
-      <div class="geo-bounds-grid" style="margin-top:12px">
-        <div><label class="fl">西（最小经度）</label><input type="number" id="geoAddWest" step="0.0001" placeholder="119.9000"></div>
-        <div><label class="fl">东（最大经度）</label><input type="number" id="geoAddEast" step="0.0001" placeholder="120.3451"></div>
-        <div><label class="fl">南（最小纬度）</label><input type="number" id="geoAddSouth" step="0.0001" placeholder="35.7753"></div>
-        <div><label class="fl">北（最大纬度）</label><input type="number" id="geoAddNorth" step="0.0001" placeholder="36.0233"></div>
+      <div class="hint-inline" style="margin-top:10px">四角经纬度按「度 / 分 / 秒」填写（如图廓注记 120°15′、36°00′）；只填「度」时按十进制度解析。</div>
+      <div class="geo-bounds-grid" style="margin-top:8px">
+        <div class="geo-dms-row">
+          <label class="fl">西经（最小经度）</label>
+          <div class="geo-dms">
+            <input type="number" id="geoAddWestD" min="0" max="180" placeholder="120"><span>°</span>
+            <input type="number" id="geoAddWestM" min="0" max="59" placeholder="00"><span>′</span>
+            <input type="number" id="geoAddWestS" min="0" max="59" step="0.01" placeholder="00"><span>″</span>
+          </div>
+        </div>
+        <div class="geo-dms-row">
+          <label class="fl">东经（最大经度）</label>
+          <div class="geo-dms">
+            <input type="number" id="geoAddEastD" min="0" max="180" placeholder="120"><span>°</span>
+            <input type="number" id="geoAddEastM" min="0" max="59" placeholder="15"><span>′</span>
+            <input type="number" id="geoAddEastS" min="0" max="59" step="0.01" placeholder="00"><span>″</span>
+          </div>
+        </div>
+        <div class="geo-dms-row">
+          <label class="fl">南纬（最小纬度）</label>
+          <div class="geo-dms">
+            <input type="number" id="geoAddSouthD" min="0" max="90" placeholder="36"><span>°</span>
+            <input type="number" id="geoAddSouthM" min="0" max="59" placeholder="00"><span>′</span>
+            <input type="number" id="geoAddSouthS" min="0" max="59" step="0.01" placeholder="00"><span>″</span>
+          </div>
+        </div>
+        <div class="geo-dms-row">
+          <label class="fl">北纬（最大纬度）</label>
+          <div class="geo-dms">
+            <input type="number" id="geoAddNorthD" min="0" max="90" placeholder="36"><span>°</span>
+            <input type="number" id="geoAddNorthM" min="0" max="59" placeholder="10"><span>′</span>
+            <input type="number" id="geoAddNorthS" min="0" max="59" step="0.01" placeholder="00"><span>″</span>
+          </div>
+        </div>
       </div>
       <div class="hint-inline" id="geoAddHint" style="margin-top:10px"></div>
     </div>
