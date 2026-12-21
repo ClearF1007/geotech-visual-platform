@@ -733,38 +733,190 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     }
   }
 
-  /* ---------- 叠加层：1:5 万地质图（可继续追加更多图幅） ----------
-   * 图幅经纬度按图廓注记套合：西 120°00′、东 120°20′、北 36°00′、南 35°50′。
-   * bounds 为整张扫描图（含左侧图例与下方说明）的四角坐标，由内图廓像素位置反算。
+  /* ---------- 叠加层：1:5 万地质图（多图幅，可密码保护 / 自定义上传） ----------
+   * bounds 为整张扫描图（含左侧图例与下方说明）四角经纬度，由内图廓注记反算。
+   * 内置图幅来自「E:\冯秋华\3 个人资料\地质图\最新\」，已压缩为 web 尺寸。
+   * 自定义图幅存 localStorage（geotech_custom_geomaps），含 dataURL + 四角经纬度。
    */
-  const GEO_MAPS = [
-    {
-      id: 'lingshanwei',
-      name: '灵山卫幅·南庄幅 1:5万地质图',
-      file: 'img/geology/lingshanwei.jpg',
-      bounds: [[35.775312, 119.898611], [36.023270, 120.345139]],
-      note: '1998–2000 山东省地质调查研究院测制'
-    }
+  const BUILTIN_GEO_MAPS = [
+    { id: 'lingshanwei', name: '灵山卫幅·南庄幅', file: 'img/geology/lingshanwei.jpg', bounds: [[35.775312, 119.898611], [36.023270, 120.345139]], note: '1998–2000 山东省地调院' },
+    { id: 'huangdao',    name: '黄岛幅',          file: 'img/geology/huangdao.jpg',    bounds: [[35.840000, 119.950000], [36.090000, 120.420000]], note: 'J51E021004 1:5万' },
+    { id: 'jiaozhou',    name: '胶州幅',          file: 'img/geology/jiaozhou.jpg',    bounds: [[36.160000, 119.830000], [36.410000, 120.280000]], note: 'J51E021002 1:5万' },
+    { id: 'jianan',      name: '胶南幅',          file: 'img/geology/jianan.jpg',      bounds: [[35.760000, 119.780000], [36.010000, 120.230000]], note: 'J50E021004 1:5万' },
+    { id: 'poli',        name: '泊里·灵山岛幅',   file: 'img/geology/poli.jpg',        bounds: [[35.530000, 119.630000], [35.780000, 120.080000]], note: 'J51E002004 1:5万' },
+    { id: 'qingdao',     name: '青岛幅',          file: 'img/geology/qingdao.jpg',     bounds: [[35.950000, 120.160000], [36.200000, 120.610000]], note: 'J51E002 1:25万' },
+    { id: 'cangkou',     name: '沧口幅',          file: 'img/geology/cangkou.jpg',     bounds: [[36.060000, 120.180000], [36.310000, 120.630000]], note: 'J51E021002 1:5万' },
+    { id: 'wangtai',     name: '王台幅',          file: 'img/geology/wangtai.jpg',     bounds: [[36.180000, 119.880000], [36.430000, 120.330000]], note: 'J51E004034 1:5万' },
+    { id: 'wanggezhuang',name: '王哥庄·沙子口幅', file: 'img/geology/wanggezhuang.jpg',bounds: [[36.030000, 120.380000], [36.280000, 120.830000]], note: 'J51E003024 1:5万' },
+    { id: 'quansheng',   name: '全省构造图',      file: 'img/geology/quansheng.jpg',   bounds: [[34.380000, 114.780000], [38.400000, 122.720000]], note: '山东省构造体系图' }
   ];
+  const CUSTOM_GEO_KEY = 'geotech_custom_geomaps';
+  function loadCustomGeoMaps() {
+    try { const a = JSON.parse(localStorage.getItem(CUSTOM_GEO_KEY) || '[]'); return Array.isArray(a) ? a : []; }
+    catch (e) { return []; }
+  }
+  function saveCustomGeoMaps(arr) {
+    try { localStorage.setItem(CUSTOM_GEO_KEY, JSON.stringify(arr)); return true; }
+    catch (e) { toast('本地存储空间不足，自定义图片可能过大'); return false; }
+  }
+  function allGeoMaps() { return BUILTIN_GEO_MAPS.concat(loadCustomGeoMaps()); }
+  let GEO_MAPS = allGeoMaps();
   let geoMapLayer = null;
+  let geoCurId = (GEO_MAPS[0] && GEO_MAPS[0].id) || '';
+  let geoUnlocked = false;              // 本次会话是否已通过地质图密码
+  const GEO_PWD_DEFAULT = '1313';
+  let _geoPwd = null;
+
+  // 读取「服务器/密码管理.xlsx」中的地质图密码（可修改），失败回退 1313
+  async function loadGeoPassword(force) {
+    if (_geoPwd && !force) return _geoPwd;
+    try {
+      const resp = await fetch('服务器/密码管理.xlsx?t=' + Date.now(), { cache: 'no-store' });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const buf = await resp.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      for (const sn of wb.SheetNames) {
+        const rows = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, defval: '', raw: false });
+        let itemCol = -1, passCol = -1, headerIdx = -1;
+        for (let i = 0; i < Math.min(rows.length, 10); i++) {
+          const cells = (rows[i] || []).map(c => String(c == null ? '' : c).trim());
+          const ic = cells.findIndex(c => /^(项目|名称|键|key)$/i.test(c));
+          const pc = cells.findIndex(c => /^(密码|口令|password)$/i.test(c));
+          if (pc >= 0) { itemCol = ic; passCol = pc; headerIdx = i; break; }
+        }
+        if (passCol < 0) continue;
+        let fallback = '';
+        for (let i = headerIdx + 1; i < rows.length; i++) {
+          const r = rows[i] || [];
+          const item = itemCol >= 0 ? String(r[itemCol] == null ? '' : r[itemCol]).trim() : '';
+          const v = String(r[passCol] == null ? '' : r[passCol]).trim();
+          if (!v) continue;
+          if (/地质图/.test(item)) { _geoPwd = v; return v; } // 精确匹配地质图条目
+          if (!fallback) fallback = v;
+        }
+        if (fallback) { _geoPwd = fallback; return fallback; }
+      }
+    } catch (e) { /* 读取失败回退默认密码 */ }
+    _geoPwd = GEO_PWD_DEFAULT;
+    return _geoPwd;
+  }
+
+  function geoOptionsHtml() {
+    return GEO_MAPS.map(g => `<option value="${esc(g.id)}"${g.id === geoCurId ? ' selected' : ''}>${esc(g.name)}</option>`).join('');
+  }
+  function refreshGeoSelect() {
+    const sel = $('geoMapSelect');
+    if (!sel) return;
+    sel.innerHTML = geoOptionsHtml();
+    sel.value = geoCurId;
+  }
+  function applyGeoMap(id) {
+    const g = GEO_MAPS.find(x => x.id === id) || GEO_MAPS[0];
+    if (!g) return;
+    geoCurId = g.id;
+    if (geoMapLayer) { map.removeLayer(geoMapLayer); geoMapLayer = null; }
+    const slider = $('geoOpacity');
+    geoMapLayer = L.imageOverlay(g.file, g.bounds, { opacity: (+(slider && slider.value) || 65) / 100, interactive: false }).addTo(map);
+    refreshGeoSelect();
+    toast('已叠加：' + g.name);
+  }
+  function closeGeoMap() {
+    if (geoMapLayer) { map.removeLayer(geoMapLayer); geoMapLayer = null; }
+    const btn = $('btnGeoMap'), box = $('geoOpacityBox');
+    if (btn) btn.classList.remove('on');
+    if (box) box.style.display = 'none';
+    toast('已关闭地质图叠加');
+  }
+  // 密码弹窗：通过验证后执行 cb
+  function requireGeoPassword(cb) {
+    if (geoUnlocked) { cb(); return; }
+    const mask = $('geoPwdMask'); if (!mask) { cb(); return; }
+    mask.classList.add('show');
+    const inp = $('geoPwdInput'), err = $('geoPwdErr');
+    if (inp) { inp.value = ''; setTimeout(() => inp.focus(), 60); }
+    if (err) err.textContent = '';
+    const submit = async () => {
+      const pwd = String(inp.value).trim();
+      const expect = await loadGeoPassword(true);
+      if (pwd !== expect) { if (err) err.textContent = '密码不正确，请重试'; return; }
+      if (err) err.textContent = '';
+      geoUnlocked = true;
+      mask.classList.remove('show');
+      cb();
+    };
+    $('geoPwdOk').onclick = submit;
+    $('geoPwdCancel').onclick = () => mask.classList.remove('show');
+    $('geoPwdClose').onclick = () => mask.classList.remove('show');
+    inp.onkeydown = e => { if (e.key === 'Enter') submit(); };
+  }
   function initGeoMap() {
     const btn = $('btnGeoMap'), box = $('geoOpacityBox'), slider = $('geoOpacity');
-    if (!btn || !GEO_MAPS.length) return;
+    if (!btn) return;
+    refreshGeoSelect();
     btn.onclick = () => {
-      if (geoMapLayer) {
-        map.removeLayer(geoMapLayer); geoMapLayer = null;
-        btn.classList.remove('on'); box.style.display = 'none';
-        toast('已关闭地质图叠加');
-      } else {
-        const g = GEO_MAPS[0];
-        geoMapLayer = L.imageOverlay(g.file, g.bounds, { opacity: (+slider.value) / 100, interactive: false }).addTo(map);
+      if (geoMapLayer) { closeGeoMap(); return; }
+      requireGeoPassword(() => {
         btn.classList.add('on'); box.style.display = 'flex';
-        toast('已叠加：' + g.name);
-      }
+        applyGeoMap(geoCurId);
+      });
     };
     slider.oninput = e => { if (geoMapLayer) geoMapLayer.setOpacity((+e.target.value) / 100); };
+    const sel = $('geoMapSelect');
+    if (sel) sel.onchange = e => applyGeoMap(e.target.value);
     const locate = $('geoLocate');
-    if (locate) locate.onclick = () => map.fitBounds(GEO_MAPS[0].bounds, { padding: [24, 24] });
+    if (locate) locate.onclick = () => {
+      const g = GEO_MAPS.find(x => x.id === geoCurId) || GEO_MAPS[0];
+      if (g) map.fitBounds(g.bounds, { padding: [24, 24] });
+    };
+    initGeoAdd();
+  }
+
+  // 自定义地质图上传：图片 + 四角经纬度 → dataURL 叠加并持久化
+  function initGeoAdd() {
+    const addBtn = $('geoMapAdd'), mask = $('geoAddMask');
+    if (!addBtn || !mask) return;
+    const fileInput = $('geoAddFile'), nameInput = $('geoAddName'), preview = $('geoAddPreview'), hint = $('geoAddHint');
+    let pickedDataUrl = null;
+    addBtn.onclick = () => {
+      mask.classList.add('show');
+      pickedDataUrl = null;
+      if (fileInput) fileInput.value = '';
+      if (nameInput) nameInput.value = '';
+      if (preview) preview.innerHTML = '';
+      if (hint) hint.textContent = '';
+      ['West','East','South','North'].forEach(k => { const el = $('geoAdd' + k); if (el) el.value = ''; });
+    };
+    $('geoAddCancel').onclick = () => mask.classList.remove('show');
+    $('geoAddClose').onclick = () => mask.classList.remove('show');
+    if (fileInput) fileInput.onchange = async e => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      try { pickedDataUrl = await fileToDataURL(f); } catch (err) { pickedDataUrl = null; }
+      if (preview) {
+        preview.innerHTML = pickedDataUrl
+          ? `<img src="${pickedDataUrl}" style="max-width:100%;max-height:150px;border:1px solid var(--line);border-radius:8px">`
+          : '<span style="color:var(--red)">图片读取失败</span>';
+      }
+      if (nameInput && !nameInput.value) nameInput.value = f.name.replace(/\.[^.]+$/, '');
+    };
+    $('geoAddOk').onclick = () => {
+      const west = parseFloat($('geoAddWest').value), east = parseFloat($('geoAddEast').value);
+      const south = parseFloat($('geoAddSouth').value), north = parseFloat($('geoAddNorth').value);
+      if (!pickedDataUrl) { if (hint) hint.textContent = '请先选择图片文件'; return; }
+      if (![west,east,south,north].every(v => isFinite(v))) { if (hint) hint.textContent = '请填写完整的四角经纬度'; return; }
+      if (west >= east || south >= north) { if (hint) hint.textContent = '经度：西<东；纬度：南<北'; return; }
+      if (west < 114 || east > 123 || south < 33 || north > 39) { if (hint) hint.textContent = '经纬度超出山东范围（经度114–123，纬度33–39）'; return; }
+      const custom = loadCustomGeoMaps();
+      const id = 'custom_' + Date.now();
+      const item = { id, name: (nameInput.value || '自定义地质图').trim(), file: pickedDataUrl, bounds: [[south, west], [north, east]], note: '自定义上传', custom: true };
+      custom.push(item);
+      if (!saveCustomGeoMaps(custom)) return;
+      GEO_MAPS = allGeoMaps();
+      mask.classList.remove('show');
+      if (!geoMapLayer) { const btn = $('btnGeoMap'); if (btn) btn.classList.add('on'); const b = $('geoOpacityBox'); if (b) b.style.display = 'flex'; }
+      applyGeoMap(id);
+      logActivity(`添加自定义地质图：${item.name}`);
+    };
   }
 
   /* ---------- 历史影像时间轴（山东省多时相影像 WMTS，3857） ---------- */
@@ -1668,13 +1820,14 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
 
   /* ---------- 设计成果：网络共享 \\Sj-13\F 搜索与打开 ---------- */
   const DESIGN_ROOT = '\\\\Sj-13\\F';
-  async function searchDesignFolders(code, boxId) {
+  async function searchDesignFolders(code, designer, boxId) {
     const box = $(boxId); if (!box) return;
     const q = String(code || '').trim();
-    if (!q) { box.innerHTML = '<div class="hint-inline">请输入项目编号后搜索。</div>'; return; }
+    const d = String(designer || '').trim();
+    if (!q && !d) { box.innerHTML = '<div class="hint-inline">请输入项目编号或设计人后搜索。</div>'; return; }
     box.innerHTML = '<div class="hint-inline">正在搜索共享文件夹…</div>';
     try {
-      const resp = await fetch(`${API_ORIGIN}/api/design-search?code=${encodeURIComponent(q)}`);
+      const resp = await fetch(`${API_ORIGIN}/api/design-search?code=${encodeURIComponent(q)}&designer=${encodeURIComponent(d)}`);
       const j = await resp.json();
       if (!j.ok) throw new Error(j.error || '搜索失败');
       if (!j.dirs.length) { box.innerHTML = '<div class="hint-inline">未找到匹配文件夹，可直接复制路径到文件资源管理器打开。</div>'; return; }
@@ -1709,17 +1862,23 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
   }
   function designSearchHtml(p, idSuffix) {
     const code = String((p && p.code) || '');
+    const designer = String((p && p.designer) || '');
     return `<div class="design-search">
-      <input class="field" id="designCode_${idSuffix}" value="${esc(code)}" placeholder="项目编号，如 S2025-001">
+      <input class="field" id="designCode_${idSuffix}" value="${esc(code)}" placeholder="项目编号，如 S2025-002">
+      <input class="field" id="designDesigner_${idSuffix}" value="${esc(designer)}" placeholder="设计人，如 邵尉">
       <button class="btn btn-primary btn-sm" id="designSearch_${idSuffix}" type="button">🔍 搜索共享文件夹</button>
       <button class="btn btn-light btn-sm" id="designCopy_${idSuffix}" type="button">复制路径</button>
     </div>
-    <div class="hint-inline">默认路径：${esc(DESIGN_ROOT)} &lt;项目编号&gt;；“打开”会在归档服务器上打开文件资源管理器。</div>
+    <div class="hint-inline">按「项目编号 + 设计人」模糊查找一级文件夹，如 S2025-002 + 邵尉 会定位到「01邵尉」下的 S2025-002 文件夹；“打开”会在归档服务器上打开文件资源管理器。</div>
     <div id="designDirs_${idSuffix}"></div>`;
   }
   function bindDesignSearch(p, idSuffix) {
     const btn = $('designSearch_' + idSuffix);
-    if (btn) btn.onclick = () => searchDesignFolders($('designCode_' + idSuffix).value, 'designDirs_' + idSuffix);
+    if (btn) btn.onclick = () => searchDesignFolders(
+      $('designCode_' + idSuffix).value,
+      $('designDesigner_' + idSuffix) ? $('designDesigner_' + idSuffix).value : '',
+      'designDirs_' + idSuffix
+    );
     const cp = $('designCopy_' + idSuffix);
     if (cp) cp.onclick = () => copyText(DESIGN_ROOT + '\\' + ($('designCode_' + idSuffix).value || '').trim());
   }

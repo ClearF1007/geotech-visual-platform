@@ -219,9 +219,12 @@
         <span class="cr-k">纬度</span><b id="coordLat">--</b>
       </div>
       <div class="geo-opacity" id="geoOpacityBox" style="display:none">
-        <label>地质图透明度</label>
+        <label for="geoMapSelect">图幅</label>
+        <select id="geoMapSelect" class="geo-sel" title="选择地质图幅"></select>
+        <label>透明度</label>
         <input type="range" id="geoOpacity" min="10" max="100" value="65">
         <button class="btn btn-light btn-sm" id="geoLocate" type="button">定位到图幅</button>
+        <button class="btn btn-light btn-sm" id="geoMapAdd" type="button" title="上传带经纬度范围的图片叠加到地图">＋ 添加</button>
       </div>
       <div class="time-axis" id="timeAxis" style="display:none">
         <div class="ta-head">
@@ -697,6 +700,49 @@
       <div id="similarBody" style="margin-top:14px"></div>
     </div>
     <div class="modal-foot"><button class="btn btn-light" id="similarCancel">关闭</button></div>
+  </div>
+</div>
+
+<!-- 地质图密码校验 -->
+<div class="modal-mask" id="geoPwdMask">
+  <div class="dialog" style="width:380px">
+    <div class="modal-head"><h2>🔒 地质图访问验证</h2><button class="x" id="geoPwdClose">×</button></div>
+    <div class="modal-body">
+      <div class="hint-box">查看地质图需要输入密码，密码可在「服务器/密码管理.xlsx」中修改。</div>
+      <div style="margin-top:14px">
+        <label class="fl" for="geoPwdInput">访问密码</label>
+        <input type="password" id="geoPwdInput" placeholder="请输入密码" autocomplete="off" style="width:100%">
+        <div class="login-err" id="geoPwdErr"></div>
+      </div>
+    </div>
+    <div class="modal-foot"><button class="btn btn-light" id="geoPwdCancel">取消</button><button class="btn btn-primary" id="geoPwdOk">确 定</button></div>
+  </div>
+</div>
+
+<!-- 地质图：添加自定义带经纬度图片 -->
+<div class="modal-mask" id="geoAddMask">
+  <div class="dialog" style="width:560px">
+    <div class="modal-head"><h2>＋ 添加地质图（带经纬度图片）</h2><button class="x" id="geoAddClose">×</button></div>
+    <div class="modal-body">
+      <div class="hint-box">上传一张带有经纬度范围标注的图片（如地质图、历史图），填写图片四角经纬度后即可叠加到地图。经度范围 114–123，纬度范围 33–39。</div>
+      <div style="margin-top:14px">
+        <label class="fl">图片文件</label>
+        <input type="file" id="geoAddFile" accept="image/*" style="width:100%">
+        <div id="geoAddPreview" style="margin-top:8px"></div>
+      </div>
+      <div style="margin-top:12px">
+        <label class="fl">图幅名称</label>
+        <input type="text" id="geoAddName" placeholder="如：某某幅 1:5万地质图" style="width:100%">
+      </div>
+      <div class="geo-bounds-grid" style="margin-top:12px">
+        <div><label class="fl">西（最小经度）</label><input type="number" id="geoAddWest" step="0.0001" placeholder="119.9000"></div>
+        <div><label class="fl">东（最大经度）</label><input type="number" id="geoAddEast" step="0.0001" placeholder="120.3451"></div>
+        <div><label class="fl">南（最小纬度）</label><input type="number" id="geoAddSouth" step="0.0001" placeholder="35.7753"></div>
+        <div><label class="fl">北（最大纬度）</label><input type="number" id="geoAddNorth" step="0.0001" placeholder="36.0233"></div>
+      </div>
+      <div class="hint-inline" id="geoAddHint" style="margin-top:10px"></div>
+    </div>
+    <div class="modal-foot"><button class="btn btn-light" id="geoAddCancel">取消</button><button class="btn btn-primary" id="geoAddOk">添加到地图</button></div>
   </div>
 </div>
 

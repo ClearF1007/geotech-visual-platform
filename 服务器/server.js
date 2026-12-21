@@ -523,16 +523,45 @@ const server = http.createServer((req, res) => {
     return;
   }
   // 设计成果：在网络共享 \\Sj-13\F 中按项目编号搜索文件夹（本地兜底，仅当前用户有权限时有效）
+  // 编号/设计人归一化：忽略大小写、横杠、空格等，便于 S2025-002 / 2025-002 / S2025002 互换
+  function normDesignText(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g, ''); }
+  // 一级文件夹：\\Sj-13\F 之后的第一段（如 01邵尉 / 01.高君义-设计）
+  function topSegmentOf(d) {
+    const rel = String(d).replace(/^\\\\Sj-13\\F\\?/i, '').replace(/^\\\\/i, '');
+    return rel.split('\\')[0] || '';
+  }
   function designSearchLocal(req, res, url) {
     const code = String(url.searchParams.get('code') || '').trim();
-    if (!code) return json(res, 400, { ok: false, error: '请输入项目编号' });
-    // 安全：仅允许字母数字与常见编号符号，避免路径注入
-    if (!/^[A-Za-z0-9\-_.\u4e00-\u9fa5]{2,40}$/.test(code))
-      return json(res, 400, { ok: false, error: '项目编号包含非法字符' });
+    const designer = String(url.searchParams.get('designer') || '').trim();
+    if (!code && !designer) return json(res, 400, { ok: false, error: '请输入项目编号或设计人' });
+    // 安全：仅允许字母数字与常见编号符号、中文，避免路径注入
+    const safe = /^[A-Za-z0-9\-_.\u4e00-\u9fa5]{1,40}$/;
+    if ((code && !safe.test(code)) || (designer && !safe.test(designer)))
+      return json(res, 400, { ok: false, error: '查询条件包含非法字符' });
     const all = designIndex();
-    const re = new RegExp(code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-    const found = all.filter(d => re.test(path.basename(d))).slice(0, 40);
-    return json(res, 200, { ok: true, code, root: DESIGN_ROOT, dirs: found, cached: all.length > 0 });
+    const cN = normDesignText(code);
+    const dN = normDesignText(designer);
+    const digits = String(code || '').replace(/[^0-9]/g, '');
+    const scoreOf = d => {
+      const base = path.basename(d);
+      const top = topSegmentOf(d);
+      const bN = normDesignText(base), tN = normDesignText(top);
+      let s = 0;
+      if (cN) {
+        if (bN.indexOf(cN) >= 0) s += 100;
+        else if (digits.length >= 4 && bN.indexOf(digits) >= 0) s += 60;
+        else return -1;
+      }
+      if (dN) {
+        if (tN.indexOf(dN) >= 0 || dN.indexOf(tN) >= 0) s += 50;
+        else if (normDesignText(d).indexOf(dN) >= 0) s += 10;
+        else return -1;
+      }
+      return s;
+    };
+    const found = all.map(d => ({ d, s: scoreOf(d) })).filter(x => x.s >= 0)
+      .sort((a, b) => b.s - a.s).slice(0, 40).map(x => x.d);
+    return json(res, 200, { ok: true, code, designer, root: DESIGN_ROOT, dirs: found, cached: all.length > 0 });
   }
   // 设计成果：在服务器上打开共享文件夹（供同一台机器/远程桌面使用）
   if (p === '/api/open-folder' && req.method === 'POST') {
