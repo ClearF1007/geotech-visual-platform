@@ -24,7 +24,8 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     base: localStorage.getItem('geotech_base') || 'tdt_img',
     formPhotos: [],
     formAcceptDocs: [],
-    formPaymentDocs: []
+    formPaymentDocs: [],
+    formDesignDocs: []
   };
 
   const $ = id => document.getElementById(id);
@@ -732,6 +733,143 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     }
   }
 
+  /* ---------- 叠加层：1:5 万地质图（可继续追加更多图幅） ----------
+   * 图幅经纬度按图廓注记套合：西 120°00′、东 120°20′、北 36°00′、南 35°50′。
+   * bounds 为整张扫描图（含左侧图例与下方说明）的四角坐标，由内图廓像素位置反算。
+   */
+  const GEO_MAPS = [
+    {
+      id: 'lingshanwei',
+      name: '灵山卫幅·南庄幅 1:5万地质图',
+      file: 'img/geology/lingshanwei.jpg',
+      bounds: [[35.775312, 119.898611], [36.023270, 120.345139]],
+      note: '1998–2000 山东省地质调查研究院测制'
+    }
+  ];
+  let geoMapLayer = null;
+  function initGeoMap() {
+    const btn = $('btnGeoMap'), box = $('geoOpacityBox'), slider = $('geoOpacity');
+    if (!btn || !GEO_MAPS.length) return;
+    btn.onclick = () => {
+      if (geoMapLayer) {
+        map.removeLayer(geoMapLayer); geoMapLayer = null;
+        btn.classList.remove('on'); box.style.display = 'none';
+        toast('已关闭地质图叠加');
+      } else {
+        const g = GEO_MAPS[0];
+        geoMapLayer = L.imageOverlay(g.file, g.bounds, { opacity: (+slider.value) / 100, interactive: false }).addTo(map);
+        btn.classList.add('on'); box.style.display = 'flex';
+        toast('已叠加：' + g.name);
+      }
+    };
+    slider.oninput = e => { if (geoMapLayer) geoMapLayer.setOpacity((+e.target.value) / 100); };
+    const locate = $('geoLocate');
+    if (locate) locate.onclick = () => map.fitBounds(GEO_MAPS[0].bounds, { padding: [24, 24] });
+  }
+
+  /* ---------- 历史影像时间轴（山东省多时相影像 WMTS，3857） ---------- */
+  let histLayer = null, histTimer = null;
+  function initTimeAxis() {
+    const btn = $('btnTimeAxis'), bar = $('timeAxis'), slider = $('taSlider'), play = $('taPlay');
+    const list = window.HIST_IMAGERY || [];
+    if (!btn || !bar || !list.length) return;
+    slider.max = String(list.length - 1);
+    const apply = idx => {
+      const item = list[+idx]; if (!item) return;
+      const url = `http://map.hxmap.cn/mapServer/tianditu/multidate/province/Wmts/shandong/${item.id}/default/${item.tms}/{z}/{y}/{x}`;
+      if (histLayer) map.removeLayer(histLayer);
+      histLayer = L.tileLayer(url, { minZoom: 3, maxZoom: 18, attribution: '天地图历史影像' }).addTo(map);
+      $('taLabel').textContent = item.label;
+      $('taYear').textContent = (String(item.label).match(/20\d{2}/) || [''])[0];
+      slider.value = idx;
+    };
+    const stop = () => { if (histTimer) { clearInterval(histTimer); histTimer = null; } play.classList.remove('on'); play.textContent = '▶'; };
+    btn.onclick = () => {
+      const show = bar.style.display === 'none';
+      bar.style.display = show ? 'block' : 'none';
+      btn.classList.toggle('on', show);
+      if (show) { if (!histLayer) apply(0); }
+      else stop();
+    };
+    $('taClose').onclick = () => { bar.style.display = 'none'; btn.classList.remove('on'); stop(); };
+    slider.oninput = e => { stop(); apply(e.target.value); };
+    play.onclick = () => {
+      if (histTimer) { stop(); return; }
+      play.classList.add('on'); play.textContent = '❚❚';
+      histTimer = setInterval(() => apply((+slider.value + 1) % list.length), 1400);
+    };
+  }
+
+  /* ---------- 找相似项目：六维加权匹配 Top 5 ---------- */
+  const DISTRICTS = ['西海岸新区','黄岛区','市南区','市北区','李沧区','崂山区','城阳区','胶州区','即墨区','平度市','莱西市','黄岛','胶州','即墨','平度','莱西','城阳','崂山','市南','市北','李沧'];
+  function districtOf(p) {
+    const s = String((p && (p.locationDesc || p.name)) || '');
+    return DISTRICTS.find(d => s.indexOf(d) >= 0) || '';
+  }
+  function depthBucket(v) {
+    const d = parseFloat(String(v == null ? '' : v).replace(/[^\d.]/g, ''));
+    if (!isFinite(d) || d <= 0) return '';
+    if (d < 5) return '5m以下';
+    if (d < 10) return '5–10m';
+    if (d < 15) return '10–15m';
+    if (d < 20) return '15–20m';
+    return '20m以上';
+  }
+  function normSet(v) {
+    return new Set(splitMulti(v).map(s => {
+      let x = String(s || '').trim();
+      if (x.indexOf(':') >= 0) x = x.slice(x.indexOf(':') + 1);
+      return x.replace(/其它/g, '其他');
+    }).filter(Boolean));
+  }
+  function setScore(a, b) {
+    if (!a.size || !b.size) return 0;
+    let hit = 0; a.forEach(x => { if (b.has(x)) hit++; });
+    return hit / Math.max(a.size, b.size);
+  }
+  function findSimilar() {
+    const p = state.current; if (!p) { toast('请先打开一个项目详情'); return; }
+    const w = { projType: 25, level: 15, depth: 20, support: 15, waterstop: 15, district: 10 };
+    const base = {
+      projType: String(p.projType || ''), level: String(p.level || ''),
+      depth: depthBucket(p.depth), support: normSet(p.support), waterstop: normSet(p.waterstop),
+      district: districtOf(p)
+    };
+    const scored = Store.all().filter(x => x.id !== p.id).map(x => {
+      let score = 0; const tags = [];
+      if (base.projType && String(x.projType || '') === base.projType) { score += w.projType; tags.push('工程类型'); }
+      if (base.level && String(x.level || '') === base.level) { score += w.level; tags.push('设计等级'); }
+      if (base.depth && depthBucket(x.depth) === base.depth) { score += w.depth; tags.push('深度区间'); }
+      const ss = setScore(base.support, normSet(x.support));
+      if (ss > 0) { score += Math.round(w.support * ss); tags.push('支护形式'); }
+      const ws = setScore(base.waterstop, normSet(x.waterstop));
+      if (ws > 0) { score += Math.round(w.waterstop * ws); tags.push('止水形式'); }
+      if (base.district && districtOf(x) === base.district) { score += w.district; tags.push('所在区县'); }
+      return { p: x, score, tags };
+    }).filter(x => x.score > 0).sort((a, b) => b.score - a.score).slice(0, 5);
+
+    const baseTags = [];
+    if (base.projType) baseTags.push(base.projType);
+    if (base.level) baseTags.push(base.level);
+    if (base.depth) baseTags.push(base.depth);
+    if (base.district) baseTags.push(base.district);
+    $('similarHint').innerHTML = `以「${esc(p.name)}」为基准（${esc(baseTags.join(' / ') || '未填写关键字段')}），按 工程类型25 + 设计等级15 + 开挖深度区间20 + 支护形式15 + 止水形式15 + 所在区县10 加权匹配。`;
+    $('similarBody').innerHTML = scored.length ? scored.map((x, i) => `
+      <div class="sim-item" data-id="${esc(x.p.id)}">
+        <div class="sim-rank">${i + 1}</div>
+        <div class="sim-main">
+          <div class="sim-name" title="${esc(x.p.name)}">${esc(x.p.name)}</div>
+          <div class="sim-tags">${esc(x.p.code || '无编号')} · ${esc([x.p.projType, x.p.level, depthBucket(x.p.depth), districtOf(x)].filter(Boolean).join(' / '))} · 命中：${esc(x.tags.join('、'))}</div>
+          <div class="sim-bar"><i style="width:${x.score}%"></i></div>
+        </div>
+        <div class="sim-score">${x.score}</div>
+      </div>`).join('') : '<div class="hint-inline">没有找到相似的历史项目（关键字段大多为空）。</div>';
+    $('similarBody').querySelectorAll('.sim-item').forEach(el => {
+      el.onclick = () => { $('similarMask').classList.remove('show'); closeDetail(); openDetail(el.dataset.id); };
+    });
+    $('similarMask').classList.add('show');
+  }
+
   function markerColor(p) {
     return p.accepted === '是' ? '#1eaa6a' : (p.accepted === '否' ? '#d04343' : '#e08b1e');
   }
@@ -1378,6 +1516,27 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
       html += '<div class="no-photo">暂无付款材料。</div>';
     }
 
+    // 设计成果：共享文件夹搜索 + 附件上传（仅在有附件时才建文件夹）
+    html += '<div class="sec-title">📐 设计成果</div>';
+    html += designSearchHtml(p, 'detail');
+    html += `<div class="accept-bar" style="margin-top:8px">
+      <button class="btn btn-green btn-sm" id="dUploadDesign" type="button">＋ 添加设计成果（文件/照片）</button>
+      <input type="file" id="dDesignFile" multiple style="display:none">
+      <span class="accept-bar-tip">上传后才在项目文件夹创建「设计成果」</span>
+    </div>`;
+    const designs = designDocsOf(p);
+    if (designs.length) {
+      html += '<div class="accept-grid">' + designs.map((d, i) => {
+        const rm = `<button class="accept-rm" title="移除" onclick="window.__rmDesignDoc(${i})">×</button>`;
+        if (isImageSrc(d.src, d.name)) {
+          return `<div class="accept-item"><img src="${esc(d.src)}" alt="${esc(d.name)}" onclick="window.__zoom('${esc(d.src).replace(/'/g, '%27')}')">${rm}<div class="accept-name" title="${esc(d.name)}">${esc(d.name)}</div></div>`;
+        }
+        return `<div class="accept-item accept-file"><a href="${esc(d.src)}" target="_blank" rel="noopener"><span class="af-ico">📄</span><span class="af-name" title="${esc(d.name)}">${esc(d.name)}</span></a>${rm}</div>`;
+      }).join('') + '</div>';
+    } else {
+      html += '<div class="no-photo">暂无设计成果附件。</div>';
+    }
+
     $('drawerBody').innerHTML = html;
     $('drawerMask').classList.add('show');
     $('drawer').classList.add('show');
@@ -1434,6 +1593,27 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
         toast('付款材料已上传并保存');
       };
     }
+    // 设计成果上传
+    bindDesignSearch(p, 'detail');
+    const duBtn = $('dUploadDesign'), duFile = $('dDesignFile');
+    if (duBtn && duFile) {
+      duBtn.onclick = () => duFile.click();
+      duFile.onchange = async e => {
+        const files = Array.from(e.target.files || []); e.target.value = '';
+        if (!files.length) return;
+        toast('正在上传 ' + files.length + ' 份设计成果…');
+        const proj = Store.get(id); if (!proj) return;
+        const list = designDocsOf(proj); const names = [];
+        for (const f of files) {
+          let dataUrl = ''; try { dataUrl = await fileToDataURL(f); } catch (err) { continue; }
+          const src = await uploadDesignDataUrl(f.name, dataUrl, proj);
+          list.push({ name: f.name, src }); names.push(f.name);
+        }
+        proj.designDocs = list; Store.upsert(proj);
+        if (names.length) logActivity(`上传设计成果「${proj.name}」${names.length} 份：${names.join('、')}`);
+        openDetail(id); toast('设计成果已上传并保存');
+      };
+    }
   }
 
   function closeDetail() {
@@ -1452,6 +1632,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
   }
   function acceptDocsOf(p) { return docsOf(p, 'acceptDocs', '验收资料'); }
   function paymentDocsOf(p) { return docsOf(p, 'paymentDocs', '付款材料'); }
+  function designDocsOf(p) { return docsOf(p, 'designDocs', '设计成果'); }
   function isImageSrc(src, name) {
     return /^data:image\//i.test(src) || /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test(String(name || src || ''));
   }
@@ -1464,8 +1645,8 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     });
   }
   async function uploadDocDataUrl(kind, filename, dataUrl, proj) {
-    const endpoint = kind === 'payment' ? '/api/payment-upload' : '/api/accept-upload';
-    const fallbackName = kind === 'payment' ? '付款材料' : '验收资料';
+    const endpoint = kind === 'payment' ? '/api/payment-upload' : (kind === 'design' ? '/api/design-upload' : '/api/accept-upload');
+    const fallbackName = kind === 'payment' ? '付款材料' : (kind === 'design' ? '设计成果' : '验收资料');
     try {
       const resp = await fetch(API_ORIGIN + endpoint, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1483,6 +1664,65 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
   }
   function uploadAcceptDataUrl(filename, dataUrl, proj) { return uploadDocDataUrl('accept', filename, dataUrl, proj); }
   function uploadPaymentDataUrl(filename, dataUrl, proj) { return uploadDocDataUrl('payment', filename, dataUrl, proj); }
+  function uploadDesignDataUrl(filename, dataUrl, proj) { return uploadDocDataUrl('design', filename, dataUrl, proj); }
+
+  /* ---------- 设计成果：网络共享 \\Sj-13\F 搜索与打开 ---------- */
+  const DESIGN_ROOT = '\\\\Sj-13\\F';
+  async function searchDesignFolders(code, boxId) {
+    const box = $(boxId); if (!box) return;
+    const q = String(code || '').trim();
+    if (!q) { box.innerHTML = '<div class="hint-inline">请输入项目编号后搜索。</div>'; return; }
+    box.innerHTML = '<div class="hint-inline">正在搜索共享文件夹…</div>';
+    try {
+      const resp = await fetch(`${API_ORIGIN}/api/design-search?code=${encodeURIComponent(q)}`);
+      const j = await resp.json();
+      if (!j.ok) throw new Error(j.error || '搜索失败');
+      if (!j.dirs.length) { box.innerHTML = '<div class="hint-inline">未找到匹配文件夹，可直接复制路径到文件资源管理器打开。</div>'; return; }
+      box.innerHTML = j.dirs.map((d, i) =>
+        `<div class="design-dir"><span title="${esc(d)}">${esc(d)}</span><button type="button" data-path="${esc(d)}" class="dd-open">打开</button><button type="button" data-path="${esc(d)}" class="dd-copy">复制</button></div>`
+      ).join('');
+      box.querySelectorAll('.dd-open').forEach(b => b.onclick = () => openDesignFolder(b.dataset.path));
+      box.querySelectorAll('.dd-copy').forEach(b => b.onclick = () => copyText(b.dataset.path));
+    } catch (e) {
+      box.innerHTML = `<div class="hint-inline">搜索失败：${esc(e.message)}。静态版无服务器，无法访问共享目录。</div>`;
+    }
+  }
+  async function openDesignFolder(folder) {
+    try {
+      const resp = await fetch(API_ORIGIN + '/api/open-folder', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder })
+      });
+      const j = await resp.json();
+      if (j.ok) toast('已在服务器打开文件夹');
+      else toast('打开失败：' + (j.error || '未知错误'));
+    } catch (e) { toast('无法连接归档服务，请复制路径后手动打开'); }
+  }
+  function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text);
+      else {
+        const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta);
+        ta.select(); document.execCommand('copy'); ta.remove();
+      }
+      toast('路径已复制：' + text);
+    } catch (e) { toast('复制失败，请手动选择路径'); }
+  }
+  function designSearchHtml(p, idSuffix) {
+    const code = String((p && p.code) || '');
+    return `<div class="design-search">
+      <input class="field" id="designCode_${idSuffix}" value="${esc(code)}" placeholder="项目编号，如 S2025-001">
+      <button class="btn btn-primary btn-sm" id="designSearch_${idSuffix}" type="button">🔍 搜索共享文件夹</button>
+      <button class="btn btn-light btn-sm" id="designCopy_${idSuffix}" type="button">复制路径</button>
+    </div>
+    <div class="hint-inline">默认路径：${esc(DESIGN_ROOT)} &lt;项目编号&gt;；“打开”会在归档服务器上打开文件资源管理器。</div>
+    <div id="designDirs_${idSuffix}"></div>`;
+  }
+  function bindDesignSearch(p, idSuffix) {
+    const btn = $('designSearch_' + idSuffix);
+    if (btn) btn.onclick = () => searchDesignFolders($('designCode_' + idSuffix).value, 'designDirs_' + idSuffix);
+    const cp = $('designCopy_' + idSuffix);
+    if (cp) cp.onclick = () => copyText(DESIGN_ROOT + '\\' + ($('designCode_' + idSuffix).value || '').trim());
+  }
 
   /* ---------- 支护/止水 多选面板 ---------- */
   function renderPicker(containerId, groups, currentValues) {
@@ -1641,6 +1881,13 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     renderFormAcceptDocs();
     state.formPaymentDocs = paymentDocsOf(project);
     renderFormPaymentDocs();
+    state.formDesignDocs = designDocsOf(project);
+    renderFormDesignDocs();
+    const dsh = $('designSearchForm');
+    if (dsh) {
+      dsh.innerHTML = designSearchHtml(project || {}, 'form');
+      bindDesignSearch(project || {}, 'form');
+    }
     $('modalMask').classList.add('show');
     refreshFormMap(project);
   }
@@ -1721,6 +1968,38 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
       reader.onload = e => {
         state.formPaymentDocs.push({ name: file.name, src: e.target.result });
         renderFormPaymentDocs();
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  /* ---------- 表单内设计成果（文件/照片） ---------- */
+  function renderFormDesignDocs() {
+    const box = $('designDocsInput');
+    if (!box) return;
+    box.innerHTML = '';
+    state.formDesignDocs.forEach((d, i) => {
+      const el = document.createElement('div');
+      if (isImageSrc(d.src, d.name)) {
+        el.className = 'thumb accept-thumb';
+        el.innerHTML = `<img src="${esc(d.src)}" alt="${esc(d.name)}" title="${esc(d.name)}"><button class="rm" onclick="window.__rmDesignDocForm(${i})">×</button>`;
+      } else {
+        el.className = 'file-thumb';
+        el.innerHTML = `<span class="ft-ico">📄</span><span class="ft-name" title="${esc(d.name)}">${esc(d.name)}</span><button class="rm" onclick="window.__rmDesignDocForm(${i})">×</button>`;
+      }
+      box.appendChild(el);
+    });
+    const add = document.createElement('div');
+    add.className = 'add-photo';
+    add.innerHTML = '＋<br>上传文件'; add.onclick = () => $('designDocFile').click();
+    box.appendChild(add);
+  }
+  function handleDesignFiles(files) {
+    Array.from(files || []).forEach(file => {
+      const reader = new FileReader();
+      reader.onload = e => {
+        state.formDesignDocs.push({ name: file.name, src: e.target.result });
+        renderFormDesignDocs();
       };
       reader.readAsDataURL(file);
     });
@@ -1826,6 +2105,8 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     if (newAd !== oldAd) changed.push(`验收资料：${oldAd}→${newAd} 份`);
     const oldPd = paymentDocsOf(oldP).length, newPd = p.paymentDocs.length;
     if (newPd !== oldPd) changed.push(`付款材料：${oldPd}→${newPd} 份`);
+    const oldDd = designDocsOf(oldP).length, newDd = p.designDocs.length;
+    if (newDd !== oldDd) changed.push(`设计成果：${oldDd}→${newDd} 份`);
     if (!changed.length) return `保存项目「${p.name}」（无字段变化）`;
     return `编辑项目「${p.name}」：${changed.join('；')}`;
   }
@@ -1864,7 +2145,8 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
       remark: $('fldRemark').value.trim(),
       photos: state.formPhotos.slice(),
       acceptDocs: state.formAcceptDocs.map(d => ({ name: d.name, src: d.src })),
-      paymentDocs: state.formPaymentDocs.map(d => ({ name: d.name, src: d.src }))
+      paymentDocs: state.formPaymentDocs.map(d => ({ name: d.name, src: d.src })),
+      designDocs: state.formDesignDocs.map(d => ({ name: d.name, src: d.src }))
     };
     const id = $('fldId').value;
     const old = id ? Store.get(id) : null;
@@ -1899,6 +2181,17 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
           } else pays.push(d);
         }
         p.paymentDocs = pays;
+      }
+      // 新增的设计成果（dataURL）上传归档到项目文件夹的「设计成果」子文件夹
+      if (p.designDocs.length) {
+        const ds = [];
+        for (const d of p.designDocs) {
+          if (/^data:/i.test(d.src)) {
+            const src = await uploadDesignDataUrl(d.name, d.src, p);
+            ds.push({ name: d.name, src });
+          } else ds.push(d);
+        }
+        p.designDocs = ds;
       }
       Store.upsert(p); closeForm(); applyFilters();
       logActivity(describeChange(old, p));
@@ -2515,6 +2808,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     $('photoFile').onchange = e => { handlePhotoFiles(e.target.files); e.target.value = ''; };
     $('acceptDocFile').onchange = e => { handleAcceptFiles(e.target.files); e.target.value = ''; };
     $('paymentDocFile').onchange = e => { handlePaymentFiles(e.target.files); e.target.value = ''; };
+    $('designDocFile').onchange = e => { handleDesignFiles(e.target.files); e.target.value = ''; };
     $('fldPhotoUrl').onkeydown = e => {
       if (e.key === 'Enter') { e.preventDefault(); const v = e.target.value.trim(); if (v) { addPhotoSrc(v); e.target.value = ''; } }
     };
@@ -2566,6 +2860,22 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
         if (files && files.length) handlePaymentFiles(files);
       });
     }
+    // 设计成果：拖拽上传文件
+    const dz = $('designDocsInput');
+    if (dz) {
+      ['dragenter', 'dragover'].forEach(evt => dz.addEventListener(evt, e => {
+        e.preventDefault(); e.stopPropagation(); dz.classList.add('drag-over');
+      }));
+      ['dragleave', 'drop'].forEach(evt => dz.addEventListener(evt, e => {
+        e.preventDefault(); e.stopPropagation();
+        if (evt === 'dragleave' && dz.contains(e.relatedTarget)) return;
+        dz.classList.remove('drag-over');
+      }));
+      dz.addEventListener('drop', e => {
+        const files = e.dataTransfer && e.dataTransfer.files;
+        if (files && files.length) handleDesignFiles(files);
+      });
+    }
     // 防止浏览器在区域外拖放图片时直接打开图片
     window.addEventListener('dragover', e => { if (e.dataTransfer && e.dataTransfer.types.indexOf('Files') >= 0) e.preventDefault(); });
     window.addEventListener('drop', e => { if (e.dataTransfer && e.dataTransfer.types.indexOf('Files') >= 0) e.preventDefault(); });
@@ -2574,6 +2884,9 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     $('drawerMask').onclick = closeDetail;
     $('dEdit').onclick = () => { if (state.current) editProject(state.current.id); };
     $('dDelete').onclick = () => { if (state.current) deleteProject(state.current.id); };
+    $('dSimilar').onclick = findSimilar;
+    $('similarClose').onclick = $('similarCancel').onclick = () => $('similarMask').classList.remove('show');
+    $('similarMask').addEventListener('click', e => { if (e.target === $('similarMask')) $('similarMask').classList.remove('show'); });
     $('dLocate').onclick = () => {
       if (state.current) {
         const c = coordOf(state.current);
@@ -2663,6 +2976,7 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
     window.__rmPhoto = i => { state.formPhotos.splice(i,1); renderFormPhotos(); };
     window.__rmAcceptDocForm = i => { state.formAcceptDocs.splice(i, 1); renderFormAcceptDocs(); };
     window.__rmPaymentDocForm = i => { state.formPaymentDocs.splice(i, 1); renderFormPaymentDocs(); };
+    window.__rmDesignDocForm = i => { state.formDesignDocs.splice(i, 1); renderFormDesignDocs(); };
     window.__rmAcceptDoc = i => {
       if (!state.current) return;
       const p = Store.get(state.current.id); if (!p) return;
@@ -2689,6 +3003,19 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
       openDetail(p.id);
       toast('已移除付款材料');
     };
+    window.__rmDesignDoc = i => {
+      if (!state.current) return;
+      const p = Store.get(state.current.id); if (!p) return;
+      const list = designDocsOf(p);
+      if (!confirm('确定移除设计成果「' + (list[i] ? list[i].name : '') + '」吗？（仅从项目记录中移除）')) return;
+      const removed = list[i];
+      list.splice(i, 1);
+      p.designDocs = list;
+      Store.upsert(p);
+      logActivity(`移除设计成果「${p.name}」：${removed ? removed.name : ''}`);
+      openDetail(p.id);
+      toast('已移除设计成果');
+    };
     window.__zoom = zoom;
     window.__addPhoto = addPhotoSrc; // 供自动化/调试直接注入照片
     window.__map = map;              // 供自动化/调试读取地图状态
@@ -2704,6 +3031,8 @@ const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:
   initMap();
   initFormMap();
   initGeoSearch();
+  initGeoMap();
+  initTimeAxis();
   bindEvents();
   initLegend();
   initSplitters();

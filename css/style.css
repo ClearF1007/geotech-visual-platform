@@ -181,6 +181,47 @@ a{color:var(--blue);text-decoration:none}
 .coord-readout .cr-k{color:var(--muted);font-size:10.5px;margin-left:4px}
 .coord-readout .cr-k:first-child{margin-left:0}
 .coord-readout b{font-family:ui-monospace,Consolas,monospace;font-weight:600;color:var(--navy);min-width:62px;display:inline-block}
+/* 叠加图层：地质图透明度 / 历史影像时间轴 */
+.geo-opacity{
+  position:absolute;right:12px;bottom:30px;z-index:530;display:flex;align-items:center;gap:7px;
+  background:rgba(255,255,255,.97);border:1px solid var(--line);border-radius:8px;
+  padding:5px 9px;font-size:11px;color:#5b6b7f;box-shadow:var(--shadow);white-space:nowrap
+}
+.geo-opacity input[type=range]{width:92px;accent-color:var(--blue)}
+.time-axis{
+  position:absolute;left:12px;right:12px;bottom:12px;z-index:540;
+  background:rgba(255,255,255,.97);border:1px solid var(--line);border-radius:10px;
+  padding:8px 12px 6px;box-shadow:var(--shadow);font-size:11.5px
+}
+.ta-head{display:flex;align-items:center;gap:8px;color:var(--navy);font-weight:700}
+.ta-head em{font-style:normal;font-weight:400;color:var(--blue);margin-left:6px}
+.ta-play,.ta-close{border:none;background:#eef3f9;color:#5b6b7f;border-radius:5px;width:22px;height:22px;line-height:1;font-size:11px;padding:0;cursor:pointer}
+.ta-play{margin-left:auto}
+.ta-play.on{background:var(--blue);color:#fff}
+.ta-body{display:flex;align-items:center;gap:10px;margin-top:6px}
+.ta-body input[type=range]{flex:1;accent-color:var(--blue);height:18px}
+.ta-year{font-family:ui-monospace,Consolas,monospace;font-weight:700;color:var(--navy);min-width:44px;text-align:right}
+.ta-note{font-size:10px;color:var(--muted);margin-top:2px}
+/* 找相似项目结果 */
+.sim-item{
+  display:flex;align-items:center;gap:10px;padding:9px 10px;border:1px solid var(--line);
+  border-radius:8px;margin-bottom:8px;background:#fff;cursor:pointer;transition:.12s
+}
+.sim-item:hover{border-color:var(--blue);background:var(--blue-soft)}
+.sim-rank{width:24px;height:24px;border-radius:50%;background:var(--blue);color:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;flex-shrink:0}
+.sim-main{flex:1;min-width:0}
+.sim-name{font-size:12.5px;font-weight:600;color:var(--navy);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sim-tags{font-size:10.5px;color:var(--muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sim-score{font-size:15px;font-weight:700;color:var(--green);flex-shrink:0}
+.sim-bar{height:4px;border-radius:3px;background:#e7edf5;margin-top:5px;overflow:hidden}
+.sim-bar i{display:block;height:100%;background:var(--green)}
+/* 设计成果附件区 */
+.design-search{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.design-search .field{flex:1;min-width:150px}
+.design-dir{display:flex;align-items:center;gap:6px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;margin-bottom:5px;font-size:11px;background:#fff}
+.design-dir span{flex:1;word-break:break-all;color:#48586b}
+.design-dir button{border:none;background:#eef3f9;color:var(--blue);border-radius:5px;padding:3px 8px;font-size:10.5px;cursor:pointer;white-space:nowrap}
+.hint-inline{font-size:10.5px;color:var(--muted);line-height:1.6;margin:4px 0}
 
 /* 数据表面板 */
 .table-panel{
@@ -702,6 +743,11 @@ body.fullmap .table-panel{display:none!important}
   .coord-readout .cr-k{font-size:9.5px;margin-left:2px}
   .coord-readout b{min-width:54px;font-size:10px}
   .geo-area-info{left:8px;top:8px;max-width:calc(100% - 16px);font-size:11px}
+  .geo-opacity{right:8px;bottom:24px;padding:4px 7px;font-size:10px;gap:5px}
+  .geo-opacity input[type=range]{width:64px}
+  .time-axis{left:8px;right:8px;bottom:8px;padding:6px 9px;font-size:10.5px}
+  .ta-note{display:none}
+  .drawer-foot .btn{flex:1;padding:8px 5px;font-size:11px}
 
   /* 清单视图 */
   .table-head{height:auto;min-height:44px;flex-wrap:wrap;gap:6px;padding:8px 12px}

@@ -183,6 +183,10 @@
         <button data-base="tdt_vec">天地图矢量</button>
         <button data-base="osm">演示底图</button>
       </div>
+      <div class="seg" id="overlaySeg">
+        <button id="btnGeoMap" title="叠加 1:5 万灵山卫幅地质图">🗺 地质图</button>
+        <button id="btnTimeAxis" title="查看山东省历史影像">🕐 历史影像</button>
+      </div>
       <span class="spacer"></span>
       <div class="geo-search">
         <input id="geoInput" placeholder="搜索地区名，如：青岛市城阳区" autocomplete="off">
@@ -213,6 +217,23 @@
       <div class="coord-readout" id="coordReadout" title="鼠标所在位置 WGS84 经纬度，点击复制">
         <span class="cr-k">经度</span><b id="coordLng">--</b>
         <span class="cr-k">纬度</span><b id="coordLat">--</b>
+      </div>
+      <div class="geo-opacity" id="geoOpacityBox" style="display:none">
+        <label>地质图透明度</label>
+        <input type="range" id="geoOpacity" min="10" max="100" value="65">
+        <button class="btn btn-light btn-sm" id="geoLocate" type="button">定位到图幅</button>
+      </div>
+      <div class="time-axis" id="timeAxis" style="display:none">
+        <div class="ta-head">
+          <span>🕐 历史影像 <em id="taLabel">2003_2004年</em></span>
+          <button class="ta-play" id="taPlay" title="自动播放">▶</button>
+          <button class="ta-close" id="taClose" title="关闭时间轴">×</button>
+        </div>
+        <div class="ta-body">
+          <input type="range" id="taSlider" min="0" max="119" value="0">
+          <span class="ta-year" id="taYear">2003</span>
+        </div>
+        <div class="ta-note">山东省多时相影像（2003–2026），来源于天地图历史影像公共服务</div>
       </div>
     </div>
 
@@ -260,6 +281,7 @@
   <div class="drawer-foot">
     <button class="btn btn-primary" id="dEdit">✎ 编辑项目</button>
     <button class="btn btn-light" id="dLocate">📍 地图定位</button>
+    <button class="btn btn-light" id="dSimilar">🔍 找相似项目</button>
     <button class="btn btn-danger" id="dDelete">删除</button>
   </div>
 </aside>
@@ -451,6 +473,13 @@
           <small>上传付款凭证、发票、合同等文件或照片后，会自动在该项目文件夹下创建「付款材料」子文件夹（未上传则不创建）；也可以把文件拖进下方区域。</small>
           <div class="photos-input accept-input payment-input" id="paymentDocsInput" title="把文件拖到这里即可添加"></div>
           <input type="file" id="paymentDocFile" multiple style="display:none">
+        </div>
+        <div class="fg full">
+          <label>设计成果 <span class="opt">文件或照片</span></label>
+          <small>按项目编号搜索共享目录 \\Sj-13\F 中的设计成果；上传文件后才会在存档文件夹中新建「设计成果」子文件夹。</small>
+          <div id="designSearchForm"></div>
+          <div class="photos-input accept-input" id="designDocsInput" title="把文件拖到这里即可添加"></div>
+          <input type="file" id="designDocFile" multiple style="display:none">
         </div>
         <div class="fg full">
           <label>备注</label>
@@ -659,6 +688,18 @@
   </div>
 </div>
 
+<!-- 找相似项目 弹窗 -->
+<div class="modal-mask" id="similarMask">
+  <div class="dialog" style="width:720px">
+    <div class="modal-head"><h2>🔍 相似历史项目 · Top 5</h2><button class="x" id="similarClose">×</button></div>
+    <div class="modal-body">
+      <div class="hint-box" id="similarHint"></div>
+      <div id="similarBody" style="margin-top:14px"></div>
+    </div>
+    <div class="modal-foot"><button class="btn btn-light" id="similarCancel">关闭</button></div>
+  </div>
+</div>
+
 <!-- 图片放大 -->
 <div class="lightbox" id="lightbox"><img id="lightboxImg" src=""></div>
 <div class="toast" id="toast"></div>
@@ -666,6 +707,7 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="vendor/xlsx.full.min.js"></script>
 <script src="js/gauss.js"></script>
+<script src="js/hist-imagery.js"></script>
 <script src="js/store.js"></script>
 <script src="js/app.js"></script>
 </body>
